@@ -130,6 +130,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         let stanzaCount: Int
         let unlockedWithPassphrase: Bool
         let identityKeyPath: String?
+        let identityIsEncrypted: Bool
         let passphraseDigest: EphemeralPassphraseDigest?
     }
 
@@ -303,7 +304,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.1"
         let verPill = NordicSurfaceView(
             fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
             borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
@@ -1389,6 +1390,13 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         let outputPath = encOutputField.stringValue
         let recipients = encRecipientsTextView.string.components(separatedBy: .newlines)
         let recipientsFile = encRecipientsFileField.stringValue.isEmpty ? nil : encRecipientsFileField.stringValue
+        var encryptIdentityPassphrase: String?
+        if !isPassphrase, let rf = recipientsFile, AgeRunner.isEncryptedIdentityFile(atPath: rf) {
+            guard let idPass = promptPassphraseForEncryptedIdentity(keyPath: rf, actionLabel: "encrypt to its public key") else {
+                return
+            }
+            encryptIdentityPassphrase = idPass
+        }
 
         encPassphraseField.stringValue = ""
         encConfirmPassphraseField.stringValue = ""
@@ -1419,6 +1427,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                             outputPath: outputPath,
                             recipients: recipients,
                             recipientsFile: recipientsFile,
+                            identityPassphrase: encryptIdentityPassphrase,
                             armor: armor,
                             allowOverwrite: allowOverwrite
                         )
@@ -1441,6 +1450,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                             outputPath: outputPath,
                             recipients: recipients,
                             recipientsFile: recipientsFile,
+                            identityPassphrase: encryptIdentityPassphrase,
                             armor: armor,
                             allowOverwrite: allowOverwrite
                         )
@@ -1542,7 +1552,37 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private func chooseIdentityFile() {
         if let url = openFilePanel(title: "Choose Identity (Key) File") {
             decIdentityField.stringValue = url.path
+            if AgeRunner.isEncryptedIdentityFile(atPath: url.path) {
+                showSuccess("Encrypted key file detected — SalvAge will prompt for its passphrase and unlock it in memory.")
+            }
         }
+    }
+
+    private func promptPassphraseForEncryptedIdentity(keyPath: String, actionLabel: String) -> String? {
+        let filename = (keyPath as NSString).lastPathComponent
+        let alert = NSAlert()
+        alert.messageText = "Unlock Encrypted Key File"
+        alert.informativeText = "'\(filename)' is passphrase-encrypted. Enter its passphrase to \(actionLabel) in memory — no plaintext key is written to disk."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Unlock")
+        alert.addButton(withTitle: "Cancel")
+
+        let passField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        passField.placeholderString = "Key file passphrase"
+        alert.accessoryView = passField
+        alert.window.initialFirstResponder = passField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return nil
+        }
+
+        let entered = passField.stringValue
+        passField.stringValue = ""
+        guard !entered.isEmpty else {
+            showError("Key file passphrase cannot be empty.")
+            return nil
+        }
+        return entered
     }
 
     private func decryptTapped() {
@@ -1563,6 +1603,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         let inputPath = decDropWell.pathField.stringValue
         let outputPath = decOutputField.stringValue
         let cachedReport = (AgeRunner.standardizeAbsolutePath(inputPath) == lastInspectedPath) ? lastInspectedReport : nil
+        let identityIsEncrypted = !isPassphrase && AgeRunner.isEncryptedIdentityFile(atPath: identityPath)
+        var identityPassphrase: String?
+        if identityIsEncrypted {
+            guard let entered = promptPassphraseForEncryptedIdentity(keyPath: identityPath, actionLabel: "decrypt with it") else {
+                return
+            }
+            identityPassphrase = entered
+        }
 
         decPassphraseField.stringValue = ""
         clearDecryptedPreview()
@@ -1585,7 +1633,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                         plaintext = try await AgeRunner.decryptToMemoryWithIdentity(
                             agePath: agePath,
                             inputPath: inputPath,
-                            identityPath: identityPath
+                            identityPath: identityPath,
+                            identityPassphrase: identityPassphrase
                         )
                     }
                     // Do not repopulate preview if the user navigated away or wiped while decrypting.
@@ -1601,6 +1650,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                         stanzaCount: cachedReport?.stanzaCount ?? 1,
                         unlockedWithPassphrase: isPassphrase,
                         identityKeyPath: resolvedIdentity,
+                        identityIsEncrypted: identityIsEncrypted,
                         passphraseDigest: isPassphrase ? EphemeralPassphraseDigest(passphrase: pass) : nil
                     )
                     showDecryptedPreview(plaintext, session: session)
@@ -1622,6 +1672,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                             inputPath: inputPath,
                             outputPath: outputPath,
                             identityPath: identityPath,
+                            identityPassphrase: identityPassphrase,
                             allowOverwrite: allowOverwrite
                         )
                     }
@@ -1738,7 +1789,15 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                     return
                 }
             }
-            performSaveEditedRAM(session: session, updatedText: updatedText, passphrase: nil)
+            var idPass: String?
+            if session.identityIsEncrypted, let keyPath = session.identityKeyPath {
+                guard let entered = promptPassphraseForEncryptedIdentity(keyPath: keyPath, actionLabel: "re-encrypt in place") else {
+                    decRemainingSeconds = 180
+                    return
+                }
+                idPass = entered
+            }
+            performSaveEditedRAM(session: session, updatedText: updatedText, passphrase: idPass)
         } else {
             promptReenterPassphraseForSave(session: session, updatedText: updatedText)
         }
@@ -1866,6 +1925,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                         outputPath: session.sourceFilePath,
                         recipients: [],
                         recipientsFile: keyPath,
+                        identityPassphrase: session.identityIsEncrypted ? passphrase : nil,
                         armor: session.isArmored,
                         allowOverwrite: true
                     )

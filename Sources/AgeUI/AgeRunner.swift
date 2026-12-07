@@ -202,6 +202,7 @@ enum AgeRunner {
         outputPath: String,
         recipients: [String],
         recipientsFile: String?,
+        identityPassphrase: String? = nil,
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
@@ -211,14 +212,26 @@ enum AgeRunner {
             outputPath: outputPath,
             allowOverwrite: allowOverwrite
         )
+        if let idPass = identityPassphrase {
+            try validatePassphrase(idPass)
+        }
         let baseArgs = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
 
         try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
             var args = baseArgs
             args.append(contentsOf: ["-o", tempOut, "--", resolvedInput])
-            let result = try await runProcess(executable: exec, arguments: args)
-            if result.exitCode != 0 {
-                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            if let idPass = identityPassphrase {
+                try await runPTYPassphrase(
+                    executable: exec,
+                    arguments: args,
+                    passphrase: idPass,
+                    expectsConfirmPrompt: false
+                )
+            } else {
+                let result = try await runProcess(executable: exec, arguments: args)
+                if result.exitCode != 0 {
+                    throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+                }
             }
         }
     }
@@ -259,6 +272,7 @@ enum AgeRunner {
         outputPath: String,
         recipients: [String],
         recipientsFile: String?,
+        identityPassphrase: String? = nil,
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
@@ -267,6 +281,9 @@ enum AgeRunner {
         guard !plaintext.isEmpty else {
             throw AgeError.invalidInput("Text to encrypt cannot be empty.")
         }
+        if let idPass = identityPassphrase {
+            try validatePassphrase(idPass)
+        }
 
         let baseArgs = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
 
@@ -274,25 +291,58 @@ enum AgeRunner {
             var args = baseArgs
             args.append(contentsOf: ["-o", tempOut])
             let stdinData = Data(plaintext.utf8)
-            let result = try await runProcess(executable: exec, arguments: args, stdinData: stdinData)
-            if result.exitCode != 0 {
-                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            if let idPass = identityPassphrase {
+                try await runPTYPassphrase(
+                    executable: exec,
+                    arguments: args,
+                    passphrase: idPass,
+                    expectsConfirmPrompt: false,
+                    stdinData: stdinData
+                )
+            } else {
+                let result = try await runProcess(executable: exec, arguments: args, stdinData: stdinData)
+                if result.exitCode != 0 {
+                    throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+                }
             }
         }
     }
 
+    /// Returns true if `path` appears to be an `.age`-encrypted file (binary or ASCII-armored PEM),
+    /// such as a passphrase-encrypted age identity file (`pq-key-encrypted.txt` / `pq-key.txt.age`).
+    static func isEncryptedIdentityFile(atPath path: String) -> Bool {
+        guard let resolved = standardizeAbsolutePath(path),
+              FileManager.default.isReadableFile(atPath: resolved),
+              let handle = FileHandle(forReadingAtPath: resolved) else {
+            return false
+        }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 128), !header.isEmpty,
+              let text = String(data: header, encoding: .utf8) else {
+            return false
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("age-encryption.org/v1") ||
+               trimmed.hasPrefix("-----BEGIN AGE ENCRYPTED FILE-----")
+    }
+
     private enum KeyFileClassification {
-        case identityPQ       // AGE-SECRET-KEY-PQ-1...
-        case identityClassic  // AGE-SECRET-KEY-1... or SSH private key
-        case recipientsPQ     // age1pq1...
-        case recipientsMixed  // legacy age1... / ssh-...
-        case recipientsLarge  // > 1 MB file; cannot classify safely in UI
+        case identityPQ        // AGE-SECRET-KEY-PQ-1...
+        case identityClassic   // AGE-SECRET-KEY-1... or SSH private key
+        case identityEncrypted // Passphrase-encrypted .age identity file
+        case recipientsPQ      // age1pq1...
+        case recipientsMixed   // legacy age1... / ssh-...
+        case recipientsLarge   // > 1 MB file; cannot classify safely in UI
     }
 
     private static func classifyKeyOrRecipientsFile(atPath path: String) throws -> KeyFileClassification {
         let resolved = try requireAbsolutePath(path, label: "Key / recipients file path")
         guard FileManager.default.isReadableFile(atPath: resolved) else {
             throw AgeError.invalidInput("Key / recipients file is not readable: \(resolved)")
+        }
+
+        if isEncryptedIdentityFile(atPath: resolved) {
+            return .identityEncrypted
         }
 
         // Read the full file up to 1 MB so classic keys past 16 KB are never missed (SALV-007).
@@ -365,8 +415,9 @@ enum AgeRunner {
             let resolvedRF = try requireAbsolutePath(rf, label: "Key / recipients file path")
             let kind = try classifyKeyOrRecipientsFile(atPath: resolvedRF)
             switch kind {
-            case .identityPQ, .identityClassic:
-                // Upstream `age -e -i` encrypts directly to the identity file's public key(s).
+            case .identityPQ, .identityClassic, .identityEncrypted:
+                // Upstream `age -e -i` encrypts directly to the identity file's public key(s)
+                // (and natively prompts in memory if the identity file is itself .age-encrypted).
                 args.append(contentsOf: ["-i", resolvedRF])
             case .recipientsPQ, .recipientsMixed, .recipientsLarge:
                 args.append(contentsOf: ["-R", resolvedRF])
@@ -417,6 +468,7 @@ enum AgeRunner {
         inputPath: String,
         outputPath: String,
         identityPath: String,
+        identityPassphrase: String? = nil,
         allowOverwrite: Bool
     ) async throws -> String {
         let exec = try requireAbsolutePath(agePath, label: "age binary path")
@@ -429,6 +481,9 @@ enum AgeRunner {
         guard FileManager.default.isReadableFile(atPath: resolvedIdentity) else {
             throw AgeError.invalidInput("Identity (key) file is not readable: \(resolvedIdentity)")
         }
+        if let idPass = identityPassphrase {
+            try validatePassphrase(idPass)
+        }
 
         // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error.
         // If the output filename has no extension, infers the file type from magic bytes / UTF-8 before publishing.
@@ -439,9 +494,18 @@ enum AgeRunner {
             inferExtensionIfMissing: true
         ) { tempOut in
             let args = ["-d", "-i", resolvedIdentity, "-o", tempOut, "--", resolvedInput]
-            let result = try await runProcess(executable: exec, arguments: args)
-            if result.exitCode != 0 {
-                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            if let idPass = identityPassphrase {
+                try await runPTYPassphrase(
+                    executable: exec,
+                    arguments: args,
+                    passphrase: idPass,
+                    expectsConfirmPrompt: false
+                )
+            } else {
+                let result = try await runProcess(executable: exec, arguments: args)
+                if result.exitCode != 0 {
+                    throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+                }
             }
         }
     }
@@ -477,6 +541,7 @@ enum AgeRunner {
         agePath: String,
         inputPath: String,
         identityPath: String,
+        identityPassphrase: String? = nil,
         maxBytes: Int = 10 * 1024 * 1024
     ) async throws -> String {
         let exec = try requireAbsolutePath(agePath, label: "age binary path")
@@ -485,9 +550,24 @@ enum AgeRunner {
         guard FileManager.default.isReadableFile(atPath: resolvedIdentity) else {
             throw AgeError.invalidInput("Identity (key) file is not readable: \(resolvedIdentity)")
         }
+        if let idPass = identityPassphrase {
+            try validatePassphrase(idPass)
+        }
 
         let args = ["-d", "-i", resolvedIdentity, "--", resolvedInput]
-        var data = try await runProcessRawStdout(executable: exec, arguments: args, maxBytes: maxBytes)
+        var data: Data
+        if let idPass = identityPassphrase {
+            data = try await runPTYPassphrase(
+                executable: exec,
+                arguments: args,
+                passphrase: idPass,
+                expectsConfirmPrompt: false,
+                captureStdout: true,
+                maxStdoutBytes: maxBytes
+            )
+        } else {
+            data = try await runProcessRawStdout(executable: exec, arguments: args, maxBytes: maxBytes)
+        }
         defer { zeroData(&data) }
 
         guard let text = String(data: data, encoding: .utf8) else {
@@ -616,7 +696,7 @@ enum AgeRunner {
                     hasPQ = true
                 case .identityClassic, .recipientsMixed:
                     hasLegacy = true
-                case .recipientsLarge:
+                case .recipientsLarge, .identityEncrypted:
                     hasUnknownFile = true
                 }
             } else {
