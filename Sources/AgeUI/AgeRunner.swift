@@ -121,9 +121,7 @@ enum AgeRunner {
             outputPath: outputPath,
             allowOverwrite: allowOverwrite
         )
-        guard !passphrase.isEmpty else {
-            throw AgeError.invalidInput("Passphrase cannot be empty.")
-        }
+        try validatePassphrase(passphrase)
 
         try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
             var args = ["-e", "-p"]
@@ -178,9 +176,7 @@ enum AgeRunner {
         guard !plaintext.isEmpty else {
             throw AgeError.invalidInput("Text to encrypt cannot be empty.")
         }
-        guard !passphrase.isEmpty else {
-            throw AgeError.invalidInput("Passphrase cannot be empty.")
-        }
+        try validatePassphrase(passphrase)
 
         try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
             var args = ["-e", "-p"]
@@ -230,6 +226,7 @@ enum AgeRunner {
         case identityClassic  // AGE-SECRET-KEY-1... or SSH private key
         case recipientsPQ     // age1pq1...
         case recipientsMixed  // legacy age1... / ssh-...
+        case recipientsLarge  // > 1 MB file; cannot classify safely in UI
     }
 
     private static func classifyKeyOrRecipientsFile(atPath path: String) throws -> KeyFileClassification {
@@ -237,12 +234,25 @@ enum AgeRunner {
         guard FileManager.default.isReadableFile(atPath: resolved) else {
             throw AgeError.invalidInput("Key / recipients file is not readable: \(resolved)")
         }
+
+        // Read the full file up to 1 MB so classic keys past 16 KB are never missed (SALV-007).
+        let maxInspectBytes = 1 * 1024 * 1024
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: resolved),
+           let fileSize = attrs[.size] as? Int,
+           fileSize > maxInspectBytes {
+            return .recipientsLarge
+        }
+
         guard let handle = FileHandle(forReadingAtPath: resolved) else {
             throw AgeError.invalidInput("Could not open file: \(resolved)")
         }
         defer { try? handle.close() }
-        var sample = (try? handle.read(upToCount: 16_384)) ?? Data()
+        var sample = (try? handle.read(upToCount: maxInspectBytes + 1)) ?? Data()
         defer { zeroData(&sample) }
+
+        if sample.count > maxInspectBytes {
+            return .recipientsLarge
+        }
 
         let content = String(data: sample, encoding: .utf8) ?? ""
         let lines = content
@@ -298,7 +308,7 @@ enum AgeRunner {
             case .identityPQ, .identityClassic:
                 // Upstream `age -e -i` encrypts directly to the identity file's public key(s).
                 args.append(contentsOf: ["-i", resolvedRF])
-            case .recipientsPQ, .recipientsMixed:
+            case .recipientsPQ, .recipientsMixed, .recipientsLarge:
                 args.append(contentsOf: ["-R", resolvedRF])
             }
         }
@@ -321,9 +331,7 @@ enum AgeRunner {
             outputPath: outputPath,
             allowOverwrite: allowOverwrite
         )
-        guard !passphrase.isEmpty else {
-            throw AgeError.invalidInput("Passphrase cannot be empty.")
-        }
+        try validatePassphrase(passphrase)
 
         // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error or timeout.
         // If the output filename has no extension, infers the file type from magic bytes / UTF-8 before publishing.
@@ -386,9 +394,7 @@ enum AgeRunner {
     ) async throws -> String {
         let exec = try requireAbsolutePath(agePath, label: "age binary path")
         let resolvedInput = try validateReadableInputPath(inputPath)
-        guard !passphrase.isEmpty else {
-            throw AgeError.invalidInput("Passphrase cannot be empty.")
-        }
+        try validatePassphrase(passphrase)
 
         let args = ["-d", "--", resolvedInput]
         var data = try await runPTYPassphrase(
@@ -447,11 +453,13 @@ enum AgeRunner {
 
         // Do not pre-create tempPath because `age-keygen -o` refuses existing files.
         let tempPath = makeSiblingTempPath(for: resolvedOutput)
+        recordStagedPath(tempPath)
         var promoted = false
         defer {
             if !promoted {
                 unlink(tempPath)
             }
+            unrecordStagedPath(tempPath)
         }
 
         let result: ProcessOutput
@@ -539,24 +547,40 @@ enum AgeRunner {
 
         var hasPQ = cleaned.contains { $0.hasPrefix("age1pq1") }
         var hasLegacy = cleaned.contains { !$0.hasPrefix("age1pq1") }
+        var hasUnknownFile = false
 
-        if let rf = recipientsFile, !rf.isEmpty, let kind = try? classifyKeyOrRecipientsFile(atPath: rf) {
-            switch kind {
-            case .identityPQ, .recipientsPQ:
-                hasPQ = true
-            case .identityClassic, .recipientsMixed:
-                hasLegacy = true
+        if let rf = recipientsFile, !rf.isEmpty {
+            if let kind = try? classifyKeyOrRecipientsFile(atPath: rf) {
+                switch kind {
+                case .identityPQ, .recipientsPQ:
+                    hasPQ = true
+                case .identityClassic, .recipientsMixed:
+                    hasLegacy = true
+                case .recipientsLarge:
+                    hasUnknownFile = true
+                }
+            } else {
+                hasUnknownFile = true
             }
         }
 
-        if !hasPQ && !hasLegacy {
+        if hasUnknownFile {
             return EncryptionCipherReport(
-                badgeTitle: "Post-Quantum Default",
-                quantumSafety: .postQuantum,
-                keyWrappingDetail: "ML-KEM-768 + X25519 Hybrid KEM (mlkem768x25519) + HKDF-SHA-256",
+                badgeTitle: "Unknown (Inspect After Encrypt)",
+                quantumSafety: .unknown,
+                keyWrappingDetail: "Recipients file could not be fully classified in preview (>1 MB or unreadable)",
                 payloadCipherDetail: payload,
                 encodingDetail: encoding,
-                stanzaTypes: ["mlkem768x25519"]
+                stanzaTypes: []
+            )
+        } else if !hasPQ && !hasLegacy {
+            return EncryptionCipherReport(
+                badgeTitle: "Awaiting Key (PQ Default)",
+                quantumSafety: .unknown,
+                keyWrappingDetail: "Select a Post-Quantum identity (age1pq1…) or generate one above",
+                payloadCipherDetail: payload,
+                encodingDetail: encoding,
+                stanzaTypes: []
             )
         } else if hasPQ && !hasLegacy {
             return EncryptionCipherReport(
@@ -731,7 +755,60 @@ enum AgeRunner {
         return env
     }
 
-    // MARK: - Path Validation & Atomic File Promotion
+    // MARK: - Path Validation, Passphrase Validation & Staged File Tracking
+
+    private static let stagedPathsDefaultsKey = "SalvAge.ActiveStagedPaths"
+    private static let stagedPathsLock = NSLock()
+
+    /// Removes any leftover `.*.age-tmp-*` staging files recorded before an unexpected crash or force-quit (SALV-002).
+    static func cleanupStaleStagedFiles() {
+        stagedPathsLock.lock()
+        let recorded = UserDefaults.standard.stringArray(forKey: stagedPathsDefaultsKey) ?? []
+        UserDefaults.standard.removeObject(forKey: stagedPathsDefaultsKey)
+        stagedPathsLock.unlock()
+
+        for path in recorded {
+            let base = (path as NSString).lastPathComponent
+            if path.hasPrefix("/") && base.hasPrefix(".") && base.contains(".age-tmp-") {
+                unlink(path)
+            }
+        }
+    }
+
+    private static func recordStagedPath(_ path: String) {
+        stagedPathsLock.lock()
+        defer { stagedPathsLock.unlock() }
+        var list = UserDefaults.standard.stringArray(forKey: stagedPathsDefaultsKey) ?? []
+        if !list.contains(path) {
+            list.append(path)
+            UserDefaults.standard.set(list, forKey: stagedPathsDefaultsKey)
+        }
+    }
+
+    private static func unrecordStagedPath(_ path: String) {
+        stagedPathsLock.lock()
+        defer { stagedPathsLock.unlock() }
+        var list = UserDefaults.standard.stringArray(forKey: stagedPathsDefaultsKey) ?? []
+        list.removeAll { $0 == path }
+        if list.isEmpty {
+            UserDefaults.standard.removeObject(forKey: stagedPathsDefaultsKey)
+        } else {
+            UserDefaults.standard.set(list, forKey: stagedPathsDefaultsKey)
+        }
+    }
+
+    /// Rejects empty passphrases and ASCII control characters (< 0x20 or 0x7F) that a canonical PTY
+    /// would interpret as editing/control keys such as Ctrl-U, Ctrl-D, or Delete (SALV-001).
+    private static func validatePassphrase(_ passphrase: String) throws {
+        guard !passphrase.isEmpty else {
+            throw AgeError.invalidInput("Passphrase cannot be empty.")
+        }
+        for byte in passphrase.utf8 {
+            if byte < 0x20 || byte == 0x7F {
+                throw AgeError.invalidInput("Passphrase cannot contain control characters (ASCII < 0x20 or Delete/0x7F).")
+            }
+        }
+    }
 
     static func standardizeAbsolutePath(_ rawPath: String) -> String? {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -844,12 +921,14 @@ enum AgeRunner {
             throw AgeError.executionFailed("Could not create temporary output file in destination folder: \(err)")
         }
         close(fd)
+        recordStagedPath(tempPath)
 
         var promoted = false
         defer {
             if !promoted {
                 unlink(tempPath)
             }
+            unrecordStagedPath(tempPath)
         }
 
         try await operation(tempPath)
@@ -936,10 +1015,18 @@ enum AgeRunner {
             if trimmed.hasPrefix("<?xml") {
                 return "xml"
             }
-            if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
-               let fullData = try? Data(contentsOf: URL(fileURLWithPath: path)),
-               (try? JSONSerialization.jsonObject(with: fullData)) != nil {
-                return "json"
+            if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")) {
+                // Cap JSON validation at 2 MB to prevent memory exhaustion on large files (SALV-003).
+                let maxJSONBytes = 2 * 1024 * 1024
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                   let fileSize = attrs[.size] as? Int,
+                   fileSize <= maxJSONBytes,
+                   var fullData = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                    defer { zeroData(&fullData) }
+                    if (try? JSONSerialization.jsonObject(with: fullData)) != nil {
+                        return "json"
+                    }
+                }
             }
             return "txt"
         }

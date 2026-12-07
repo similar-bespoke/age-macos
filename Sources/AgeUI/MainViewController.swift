@@ -83,6 +83,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private var encMnemonicRawPhrase = ""
     private var encMnemonicTimer: Timer?
     private var encMnemonicRemainingSeconds = 0
+    private var sensitiveClipboardTimer: Timer?
+    private var sensitiveClipboardChangeCount: Int?
 
     private let encCipherBox = NordicCipherSummaryBox(sectionTitle: "ACTIVE CRYPTOGRAPHY (PRE-ENCRYPT)")
     private lazy var encPrimaryBtn = NordicButton(title: "Encrypt (Post-Quantum)", symbolName: "lock.fill", style: .primary) { [weak self] in
@@ -178,7 +180,6 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         refreshPlannedEncryptCipherBox()
         selectPage(0)
         refreshBinaryStatus()
-        checkOutdatedSilentlyOnLaunch()
     }
 
     func textDidChange(_ notification: Notification) {
@@ -1195,9 +1196,31 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
     private func copyActiveMnemonicPhrase() {
         guard !encMnemonicRawPhrase.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(encMnemonicRawPhrase, forType: .string)
-        showSuccess("Exported 24-word passphrase to the macOS system clipboard. Clear clipboard history if using a clipboard manager.")
+        let pb = NSPasteboard.general
+        // Prevent Universal Clipboard syncing to other Apple devices and mark as concealed/transient
+        // so compatible clipboard managers skip recording the passphrase (SALV-004).
+        pb.prepareForNewContents(with: .currentHostOnly)
+        pb.setString(encMnemonicRawPhrase, forType: .string)
+        pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+
+        let expectedCount = pb.changeCount
+        sensitiveClipboardChangeCount = expectedCount
+        sensitiveClipboardTimer?.invalidate()
+        sensitiveClipboardTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: false) { [weak self] _ in
+            self?.clearClipboardIfUnchanged()
+        }
+
+        showSuccess("Copied 24-word passphrase locally (concealed, Universal Clipboard disabled; auto-clears in 60s).")
+    }
+
+    func clearClipboardIfUnchanged() {
+        sensitiveClipboardTimer?.invalidate()
+        sensitiveClipboardTimer = nil
+        if let expected = sensitiveClipboardChangeCount, NSPasteboard.general.changeCount == expected {
+            NSPasteboard.general.clearContents()
+        }
+        sensitiveClipboardChangeCount = nil
     }
 
     func clearGeneratedMnemonicDisplay(clearFieldsToo: Bool) {
@@ -1599,19 +1622,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         }
     }
 
-    // MARK: - In-App Homebrew Updater
-
-    private func checkOutdatedSilentlyOnLaunch() {
-        guard let brewPath = binaries.brew else { return }
-        Task { @MainActor in
-            if let status = try? await AgeRunner.checkHomebrewAgeUpdate(brewPath: brewPath, refreshTapFirst: false),
-               status.isOutdated {
-                pendingOutdatedStatus = status
-                checkUpdateBtn.title = "Update to \(status.latestVersion ?? "latest")"
-                checkUpdateBtn.symbolName = "arrow.down.circle.fill"
-            }
-        }
-    }
+    // MARK: - In-App Homebrew Updater (On-Demand Only — SALV-006)
 
     private func handleSidebarUpdateButton() {
         if let status = pendingOutdatedStatus, status.isOutdated {

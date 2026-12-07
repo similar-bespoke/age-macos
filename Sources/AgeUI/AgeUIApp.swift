@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Clean up any stale hidden staging files left behind by a prior crash or force-quit (SALV-002).
+        AgeRunner.cleanupStaleStagedFiles()
+
         let vc = MainViewController()
         self.mainVC = vc
 
@@ -32,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.isMovableByWindowBackground = false
         window.isRestorable = false
+        // Exclude SalvAge window contents from screen capture and screen sharing (SALV-005).
+        window.sharingType = .none
         window.backgroundColor = NordicTheme.workspaceBg
         window.setContentSize(NSSize(width: 830, height: 780))
         window.minSize = NSSize(width: 750, height: 700)
@@ -46,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainVC?.clearDecryptedPreview()
         mainVC?.clearEncryptText()
         mainVC?.clearGeneratedMnemonicDisplay(clearFieldsToo: true)
+        mainVC?.clearClipboardIfUnchanged()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

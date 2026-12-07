@@ -29,7 +29,10 @@
 
 - **Enable macOS FileVault**: Enable full-disk encryption (FileVault) so macOS virtual memory swap pages are encrypted at rest.
 - **Same-User Binary Search Paths**: By default `age-macos` searches `/opt/homebrew/bin`, `/usr/local/bin`, and `/usr/bin` (`BinaryPaths.searchDirs`). In standard Homebrew installs, `/opt/homebrew/bin` and `/usr/local/bin` are writable by your user account; hover the sidebar version indicator to inspect the resolved binary path. Like any user-space macOS app, `age-macos` assumes the host OS and your user account are not already compromised by same-user malware.
-- **System Clipboard**: Clicking **Copy to Clipboard** on a generated 24-word BIP-39 passphrase exports that passphrase to the general macOS pasteboard (`NSPasteboard.general`), which is readable by other apps and clipboard history managers.
+- **Screen Capture Protection**: The SalvAge window sets `window.sharingType = .none` so macOS excludes its contents from screenshots, screen recordings, and screen sharing.
+- **System Clipboard & Universal Clipboard**: Clicking **Copy to Clipboard** on a generated 24-word BIP-39 passphrase writes it with `NSPasteboard.ContentsOptions.currentHostOnly` (preventing Universal Clipboard Handoff sync to other Apple devices), tags it with `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType` so compliant clipboard managers ignore it, and automatically clears the pasteboard after **60 seconds** (or on app quit) if unchanged. Even with these markers, other local processes on the same Mac can still read the pasteboard during that window.
+- **Stale Staging File Cleanup**: Active `.*.age-tmp-*` staging paths are tracked during atomic operations and automatically unlinked on the next launch if a prior session crashed or was force-quit.
+- **On-Demand Homebrew Checks**: SalvAge never invokes `brew` at startup; Homebrew update checks only run when explicitly triggered via **Check Updates** or **SalvAge → Check for age Updates…** (`Cmd + U`).
 
 ## Reporting Vulnerabilities
 
