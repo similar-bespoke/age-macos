@@ -10,6 +10,14 @@ A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https:
 
 ---
 
+## 85-Second Walkthrough
+
+[![Watch the SalvAge 85-Second Walkthrough](Resources/explainer-poster.png)](Resources/SalvAge-Explainer.mp4)
+
+▶ **[Watch / Download `SalvAge-Explainer.mp4` (1080p, 1m 25s)](Resources/SalvAge-Explainer.mp4)** — covers generating a Protected Post-Quantum Keypair (`pq-public.txt` + `pq-key-encrypted.age`), everyday one-click encryption, and zero-disk RAM decryption.
+
+---
+
 ## Features
 
 - **Post-Quantum Encryption by Default (`mlkem768x25519`)**
