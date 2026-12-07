@@ -67,6 +67,24 @@ Because prebuilt releases are ad-hoc signed rather than notarized with an Apple 
 
 ---
 
+## Long-Term Recovery Kit (Offline / Multi-Decade Archival)
+
+Because SalvAge writes standard `age-encryption.org/v1` files with zero proprietary wrapping, you can build a self-contained offline recovery kit to store unencrypted alongside your encrypted backups:
+
+```bash
+./scripts/create_recovery_kit.sh --archive
+# Optional: pin a version or output path
+./scripts/create_recovery_kit.sh --version v1.4.0 --output ~/Desktop/age-recovery-kit
+```
+
+The script fetches and verifies:
+- **Official C2SP `age` v1 specifications** (`spec/age.md` and `spec/age-plugin.md`) so a decryptor can be rebuilt from scratch even decades from now
+- **Official `FiloSottile/age` Go source tarball** + BSD-3-Clause license + `.proof` provenance file
+- **Official static binaries** for macOS (`arm64` / `amd64`), Linux (`amd64` / `arm64`), and Windows (`amd64` / `arm64`) + `.proof` files
+- **`RECOVERY_README.txt`** (plain-text offline decryption & build instructions) and a self-verified **`SHA256SUMS.txt`** manifest
+
+---
+
 ## Security & Architecture
 
 See **[SECURITY.md](SECURITY.md)** for full details on atomic file publication, private PTY passphrase handling, memory-scrubbing scope, and host recommendations.
@@ -79,10 +97,12 @@ Sources/
 └── AgeUI/
     ├── AgeRunner.swift        # Atomic 0600 file runner, PTY/pipes, age-inspect, brew
     ├── BIP39Generator.swift   # 256-bit CSPRNG 24-word BIP-39 mnemonic generator
+    ├── PassphraseStrength.swift # Offline passphrase strength & entropy estimator
     ├── NordicComponents.swift # Custom Nordic Split AppKit UI components
     ├── MainViewController.swift
     └── AgeUIApp.swift         # SIGPIPE ignore, native macOS menu bar & quit clear
 scripts/
+├── create_recovery_kit.sh     # Builds offline cross-platform + spec + source recovery kit
 └── verify_bundle.sh           # Shared CI & Release arch, linkage, and signature check
 ```
 
