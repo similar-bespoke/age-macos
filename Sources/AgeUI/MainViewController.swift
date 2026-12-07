@@ -164,7 +164,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         items: ["Post-Quantum Hybrid (ML-KEM-768 + X25519)", "Classic X25519 (Legacy)"],
         selectedIndex: 0
     )
-    private lazy var generateKeyBtn = NordicButton(title: "Generate PQ Keypair…", symbolName: "plus", style: .primary) { [weak self] in
+    private lazy var createProtectedKeyBtn = NordicButton(title: "Create Protected PQ Keypair…", symbolName: "lock.shield.fill", style: .primary) { [weak self] in
+        self?.createProtectedKeypairTapped()
+    }
+    private lazy var generateKeyBtn = NordicButton(title: "Raw Key…", symbolName: "key", style: .secondary) { [weak self] in
         self?.generateKeypairTapped()
     }
     private let generatedKeyInfoLabel = NSTextField(wrappingLabelWithString: "")
@@ -174,8 +177,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         guard let self, let path = self.lastGeneratedKeyFilePath else { return }
         self.applyKeyFileToEncryptAndDecrypt(path)
     }
-    private lazy var copyGeneratedBtn = NordicButton(title: "Copy Public Key", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
+    private lazy var copyGeneratedBtn = NordicButton(title: "Copy", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
         self?.copyToPasteboard(self?.generatedPubKeyField.stringValue ?? "")
+    }
+    private lazy var saveGeneratedPubBtn = NordicButton(title: "Save .txt…", symbolName: "square.and.arrow.down", style: .secondary) { [weak self] in
+        guard let self else { return }
+        let pub = self.generatedPubKeyField.stringValue
+        let defaultName = pub.hasPrefix("age1pq1") ? "pq-public.txt" : "classic-public.txt"
+        self.savePublicKeyToFile(pub, defaultName: defaultName)
     }
 
     private lazy var inspectKeyBtn = NordicButton(title: "Choose Key File…", symbolName: "doc.text.magnifyingglass", style: .secondary) { [weak self] in
@@ -183,8 +192,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     }
     private let inspectedKeyInfoLabel = NSTextField(wrappingLabelWithString: "")
     private let inspectedPubKeyField = NSTextField()
-    private lazy var copyInspectedBtn = NordicButton(title: "Copy Public Key", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
+    private lazy var copyInspectedBtn = NordicButton(title: "Copy", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
         self?.copyToPasteboard(self?.inspectedPubKeyField.stringValue ?? "")
+    }
+    private lazy var saveInspectedPubBtn = NordicButton(title: "Save .txt…", symbolName: "square.and.arrow.down", style: .secondary) { [weak self] in
+        guard let self else { return }
+        let pub = self.inspectedPubKeyField.stringValue
+        let defaultName = pub.hasPrefix("age1pq1") ? "pq-public.txt" : "classic-public.txt"
+        self.savePublicKeyToFile(pub, defaultName: defaultName)
     }
     private lazy var locateKeygenBtn = NordicButton(title: "Locate age-keygen…", symbolName: "folder", style: .secondary) { [weak self] in
         self?.locateKeygenTapped()
@@ -304,7 +319,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.1"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.2"
         let verPill = NordicSurfaceView(
             fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
             borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
@@ -812,7 +827,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         let genTitle = NSTextField(labelWithString: "Generate New Identity Keypair")
         genTitle.font = .systemFont(ofSize: 13.5, weight: .bold)
         genTitle.textColor = NordicTheme.inkPrimary
-        let genDesc = NSTextField(wrappingLabelWithString: "Post-Quantum hybrid keys combine ML-KEM-768 with X25519 (age1pq1…) to protect against harvest-now-decrypt-later attacks. Secret keys are saved directly with 0600 permissions.")
+        let genDesc = NSTextField(wrappingLabelWithString: "Recommended: 'Create Protected PQ Keypair…' saves a cleartext public key (for encrypting anytime) and a passphrase-encrypted private key into one folder—with zero plaintext private key left on disk.")
         genDesc.font = .systemFont(ofSize: 12)
         genDesc.textColor = NordicTheme.inkMuted
         genCard.addFullWidth(genTitle)
@@ -820,7 +835,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         genCard.addFullWidth(keyAlgorithmToggle)
 
         useGeneratedInEncryptBtn.isHidden = true
-        let genBtnRow = NSStackView(views: [generateKeyBtn, useGeneratedInEncryptBtn, makeFlexSpacer()])
+        let genBtnRow = NSStackView(views: [createProtectedKeyBtn, generateKeyBtn, useGeneratedInEncryptBtn, makeFlexSpacer()])
         genBtnRow.orientation = .horizontal
         genBtnRow.distribution = .fill
         genBtnRow.spacing = 10
@@ -833,11 +848,11 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         generatedPubKeyField.isEditable = false
         let genPubBox = NordicFieldBox(field: generatedPubKeyField, placeholder: "Generated public key (age1pq1…) will appear here", monospaced: true)
-        let genPubRow = NSStackView(views: [genPubBox, copyGeneratedBtn])
+        let genPubRow = NSStackView(views: [genPubBox, copyGeneratedBtn, saveGeneratedPubBtn])
         genPubRow.orientation = .horizontal
         genPubRow.alignment = .centerY
         genPubRow.distribution = .fill
-        genPubRow.spacing = 10
+        genPubRow.spacing = 8
         genCard.addFullWidth(genPubRow)
         addFullWidth(genCard, to: stack)
 
@@ -865,11 +880,11 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         inspectedPubKeyField.isEditable = false
         let inspPubBox = NordicFieldBox(field: inspectedPubKeyField, placeholder: "Derived public key (age1pq1… / age1…) will appear here", monospaced: true)
-        let inspPubRow = NSStackView(views: [inspPubBox, copyInspectedBtn])
+        let inspPubRow = NSStackView(views: [inspPubBox, copyInspectedBtn, saveInspectedPubBtn])
         inspPubRow.orientation = .horizontal
         inspPubRow.alignment = .centerY
         inspPubRow.distribution = .fill
-        inspPubRow.spacing = 10
+        inspPubRow.spacing = 8
         inspCard.addFullWidth(inspPubRow)
         addFullWidth(inspCard, to: stack)
 
@@ -954,7 +969,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         keyAlgorithmToggle.onSelectionChanged = { [weak self] idx in
             guard let self else { return }
-            self.generateKeyBtn.title = (idx == 0) ? "Generate PQ Keypair…" : "Generate Classic Keypair…"
+            self.createProtectedKeyBtn.title = (idx == 0) ? "Create Protected PQ Keypair…" : "Create Protected Classic Keypair…"
         }
     }
 
@@ -1951,6 +1966,165 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
     // MARK: - Keychain Operations
 
+    private func createProtectedKeypairTapped() {
+        guard let agePath = binaries.age else {
+            showError(AgeError.binaryNotFound("age").localizedDescription)
+            return
+        }
+        guard let keygenPath = binaries.ageKeygen else {
+            showError(AgeError.binaryNotFound("age-keygen").localizedDescription)
+            return
+        }
+
+        let isPQ = keyAlgorithmToggle.selectedIndex == 0
+        let algo: KeyAlgorithm = isPQ ? .postQuantumHybrid : .classicX25519
+        let prefix = isPQ ? "pq" : "classic"
+        let pubName = "\(prefix)-public.txt"
+        let encKeyName = "\(prefix)-key-encrypted.age"
+
+        guard let dirURL = openDirectoryPanel(title: "Choose Folder for Your SalvAge Keys") else {
+            return
+        }
+        let dirPath = dirURL.path
+        let fm = FileManager.default
+        let pubDest = (dirPath as NSString).appendingPathComponent(pubName)
+        let encDest = (dirPath as NSString).appendingPathComponent(encKeyName)
+
+        var allowOverwrite = false
+        if fm.fileExists(atPath: pubDest) || fm.fileExists(atPath: encDest) {
+            let warn = NSAlert()
+            warn.messageText = "Overwrite Existing Keys in Folder?"
+            warn.informativeText = "'\(pubName)' or '\(encKeyName)' already exists in '\((dirPath as NSString).lastPathComponent)'. Overwriting replaces those key files—make sure you do not still need them to decrypt older archives."
+            warn.alertStyle = .warning
+            warn.addButton(withTitle: "Cancel")
+            warn.addButton(withTitle: "Overwrite")
+            guard warn.runModal() == .alertSecondButtonReturn else { return }
+            allowOverwrite = true
+        }
+
+        guard let passphrase = promptPassphraseForNewProtectedKey(encKeyName: encKeyName) else {
+            return
+        }
+
+        isBusy = true
+        clearStatus()
+
+        Task { @MainActor in
+            do {
+                let result = try await AgeRunner.generateProtectedKeypair(
+                    agePath: agePath,
+                    keygenPath: keygenPath,
+                    directoryPath: dirPath,
+                    passphrase: passphrase,
+                    algorithm: algo,
+                    allowOverwrite: allowOverwrite
+                )
+                lastGeneratedKeyFilePath = result.publicKeyPath
+                let detectedPQ = result.publicKey.hasPrefix("age1pq1")
+                generatedKeyInfoLabel.textColor = detectedPQ ? NordicTheme.successText : NordicTheme.amberText
+                generatedKeyInfoLabel.stringValue = detectedPQ
+                    ? "● Protected PQ Vault · \(pubName) + \(encKeyName) in \(dirPath)"
+                    : "▲ Protected Classic Vault · \(pubName) + \(encKeyName) in \(dirPath)"
+                generatedKeyInfoLabel.isHidden = false
+                useGeneratedInEncryptBtn.isHidden = true
+                generatedPubKeyField.stringValue = result.publicKey
+
+                // Pre-wire Encrypt (cleartext public key) and Decrypt (encrypted private key).
+                encRecipientsFileField.stringValue = result.publicKeyPath
+                encMethodToggle.selectedIndex = 0
+                encPublicKeySection.isHidden = false
+                encPassphraseSection.isHidden = true
+                updateEncryptButtonTitle()
+                refreshPlannedEncryptCipherBox()
+
+                decIdentityField.stringValue = result.encryptedPrivateKeyPath
+                decMethodToggle.selectedIndex = 0
+                decIdentitySection.isHidden = false
+                decPassphraseSection.isHidden = true
+
+                showSuccess("Saved \(pubName) & \(encKeyName) in \((dirPath as NSString).lastPathComponent) (zero plaintext key written). Encrypt & Decrypt are ready!")
+            } catch {
+                showError(error.localizedDescription)
+            }
+            isBusy = false
+        }
+    }
+
+    private func promptPassphraseForNewProtectedKey(encKeyName: String) -> String? {
+        while true {
+            let alert = NSAlert()
+            alert.messageText = "Protect Private Key with a Passphrase"
+            alert.informativeText = "Choose a strong, memorable passphrase (e.g., 6–7 random words) to encrypt '\(encKeyName)'. Your public key will be saved alongside it in cleartext."
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "Create Protected Keypair")
+            alert.addButton(withTitle: "Cancel")
+
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 60))
+            let passField = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 340, height: 24))
+            passField.placeholderString = "Passphrase"
+            let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 2, width: 340, height: 24))
+            confirmField.placeholderString = "Confirm passphrase"
+            container.addSubview(passField)
+            container.addSubview(confirmField)
+
+            alert.accessoryView = container
+            alert.window.initialFirstResponder = passField
+
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                return nil
+            }
+
+            let pass = passField.stringValue
+            let confirm = confirmField.stringValue
+            passField.stringValue = ""
+            confirmField.stringValue = ""
+
+            guard !pass.isEmpty else {
+                showError("Passphrase cannot be empty.")
+                continue
+            }
+            guard pass == confirm else {
+                showError("Passphrases did not match. Please try again.")
+                continue
+            }
+
+            let assessment = PassphraseStrength.evaluate(pass, isGeneratedBIP39: false)
+            if assessment.tier == .weak {
+                let weakAlert = NSAlert()
+                weakAlert.messageText = "Weak Passphrase Warning"
+                weakAlert.informativeText = "\(assessment.detail)\n\nBecause this passphrase protects your private key, a weak phrase weakens every file encrypted to this keypair."
+                weakAlert.alertStyle = .warning
+                weakAlert.addButton(withTitle: "Choose Stronger Passphrase")
+                weakAlert.addButton(withTitle: "Cancel")
+                weakAlert.addButton(withTitle: "Use Anyway")
+                let choice = weakAlert.runModal()
+                if choice == .alertFirstButtonReturn {
+                    continue
+                } else if choice != .alertThirdButtonReturn {
+                    return nil
+                }
+            }
+            return pass
+        }
+    }
+
+    private func savePublicKeyToFile(_ publicKey: String, defaultName: String) {
+        let trimmed = publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showError("No public key available to save yet.")
+            return
+        }
+        guard let url = saveFilePanel(title: "Save Cleartext Public Key", defaultName: defaultName) else {
+            return
+        }
+        do {
+            try (trimmed + "\n").write(to: url, atomically: true, encoding: .utf8)
+            showSuccess("Saved cleartext public key to \(url.path) — safe to use in Encrypt without your private key.")
+        } catch {
+            showError("Failed to save public key: \(error.localizedDescription)")
+        }
+    }
+
     private func generateKeypairTapped() {
         guard let keygenPath = binaries.ageKeygen else {
             showError(AgeError.binaryNotFound("age-keygen").localizedDescription)
@@ -2284,6 +2458,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         decEditBtn.isEnabled = !isBusy && hasAge
         decSaveChangesBtn.isEnabled = !isBusy && hasAge
         decCancelEditBtn.isEnabled = !isBusy
+        createProtectedKeyBtn.isEnabled = !isBusy && hasAge && hasKeygen
         generateKeyBtn.isEnabled = !isBusy && hasKeygen
         inspectKeyBtn.isEnabled = !isBusy && hasKeygen
         checkUpdateBtn.isEnabled = !isBusy && binaries.brew != nil
@@ -2333,6 +2508,18 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
         showSuccess("Public key copied to clipboard.")
+    }
+
+    private func openDirectoryPanel(title: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private func openFilePanel(title: String) -> URL? {

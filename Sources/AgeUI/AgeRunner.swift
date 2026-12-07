@@ -639,6 +639,115 @@ enum AgeRunner {
         return pub
     }
 
+    struct ProtectedKeypairResult {
+        let publicKey: String
+        let publicKeyPath: String
+        let encryptedPrivateKeyPath: String
+    }
+
+    /// Generates a new age keypair in an ephemeral 0600 temporary file outside the target folder,
+    /// encrypts the private key with `passphrase` into `<dir>/<prefix>-key-encrypted.age`,
+    /// writes the clean single-line public key to `<dir>/<prefix>-public.txt`, and immediately
+    /// zeroes and unlinks the temporary plaintext key file.
+    static func generateProtectedKeypair(
+        agePath: String,
+        keygenPath: String,
+        directoryPath: String,
+        passphrase: String,
+        algorithm: KeyAlgorithm = .postQuantumHybrid,
+        allowOverwrite: Bool
+    ) async throws -> ProtectedKeypairResult {
+        let ageExec = try requireAbsolutePath(agePath, label: "age binary path")
+        let keygenExec = try requireAbsolutePath(keygenPath, label: "age-keygen binary path")
+        let resolvedDir = try requireAbsolutePath(directoryPath, label: "Destination folder")
+        try validatePassphrase(passphrase)
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolvedDir, isDirectory: &isDir),
+              isDir.boolValue else {
+            throw AgeError.invalidInput("Destination is not a valid folder: \(resolvedDir)")
+        }
+
+        let prefix = (algorithm == .postQuantumHybrid) ? "pq" : "classic"
+        let publicKeyPath = (resolvedDir as NSString).appendingPathComponent("\(prefix)-public.txt")
+        let encryptedKeyPath = (resolvedDir as NSString).appendingPathComponent("\(prefix)-key-encrypted.age")
+
+        _ = try validateOutputPath(publicKeyPath, allowOverwrite: allowOverwrite)
+        _ = try validateOutputPath(encryptedKeyPath, allowOverwrite: allowOverwrite)
+
+        let tempRawKey = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent(".salvage-rawkey-\(UUID().uuidString).tmp")
+        recordStagedPath(tempRawKey)
+        defer {
+            // Overwrite ephemeral plaintext key file with zeros before unlinking.
+            if let handle = FileHandle(forUpdatingAtPath: tempRawKey) {
+                if let size = try? handle.seekToEnd(), size > 0 {
+                    try? handle.seek(toOffset: 0)
+                    let zeros = Data(repeating: 0, count: Int(min(size, 65536)))
+                    try? handle.write(contentsOf: zeros)
+                    try? handle.synchronize()
+                }
+                try? handle.close()
+            }
+            unlink(tempRawKey)
+            unrecordStagedPath(tempRawKey)
+        }
+
+        let fm = FileManager.default
+        let result: ProcessOutput
+        switch algorithm {
+        case .postQuantumHybrid:
+            result = try await runProcess(executable: keygenExec, arguments: ["-pq", "-o", tempRawKey])
+        case .classicX25519:
+            let attempt = try await runProcess(executable: keygenExec, arguments: ["-pq=false", "-o", tempRawKey])
+            if attempt.exitCode != 0 && !fm.fileExists(atPath: tempRawKey) {
+                result = try await runProcess(executable: keygenExec, arguments: ["-o", tempRawKey])
+            } else {
+                result = attempt
+            }
+        }
+
+        if result.exitCode != 0 {
+            throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+        }
+
+        guard chmod(tempRawKey, S_IRUSR | S_IWUSR) == 0 else {
+            let err = String(cString: strerror(errno))
+            throw AgeError.executionFailed("Failed to set 0600 permissions on temporary key: \(err)")
+        }
+
+        // Derive the exact single-line public key.
+        let pub = try await publicKey(keygenPath: keygenExec, identityPath: tempRawKey)
+
+        // Atomically write the passphrase-encrypted private key to the chosen folder.
+        try await encryptWithPassphrase(
+            agePath: ageExec,
+            inputPath: tempRawKey,
+            outputPath: encryptedKeyPath,
+            passphrase: passphrase,
+            armor: false,
+            allowOverwrite: allowOverwrite
+        )
+
+        // Atomically write the clean single-line public key to the same folder.
+        try await withAtomicOutputFile(
+            destinationPath: publicKeyPath,
+            ownerOnly: false,
+            allowOverwrite: allowOverwrite
+        ) { tempPub in
+            guard let data = (pub + "\n").data(using: .utf8) else {
+                throw AgeError.executionFailed("Failed to encode public key as UTF-8.")
+            }
+            try data.write(to: URL(fileURLWithPath: tempPub), options: [])
+        }
+
+        return ProtectedKeypairResult(
+            publicKey: pub,
+            publicKeyPath: publicKeyPath,
+            encryptedPrivateKeyPath: encryptedKeyPath
+        )
+    }
+
     static func publicKey(keygenPath: String, identityPath: String) async throws -> String {
         let exec = try requireAbsolutePath(keygenPath, label: "age-keygen binary path")
         let resolvedIdentity = try requireAbsolutePath(identityPath, label: "Key file path")

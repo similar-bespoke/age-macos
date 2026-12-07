@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 SDK_PATH="$(xcrun --show-sdk-path)"
 MIN_MACOS="13.0"
 APP_NAME="SalvAge"
-APP_VERSION="1.3.1"
-BUILD_NUMBER="1.3.1"
+APP_VERSION="1.3.2"
+BUILD_NUMBER="1.3.2"
 UNIVERSAL=false
 
 if [[ "${1:-}" == "--universal" ]]; then
