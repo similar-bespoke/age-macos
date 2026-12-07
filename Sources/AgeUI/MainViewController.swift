@@ -13,6 +13,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private var activePageIndex = 0
     private let engineDot = NordicSurfaceView(fillColor: NordicTheme.emerald, cornerRadius: 4)
     private let engineLabel = NSTextField(labelWithString: "age ready")
+    private lazy var recoveryGuideBtn = NordicButton(title: "Recovery Guide", symbolName: "lifepreserver", style: .sidebarGhost) { [weak self] in
+        self?.showRecoveryGuideDialog()
+    }
     private lazy var checkUpdateBtn = NordicButton(title: "Check Updates", symbolName: "arrow.triangle.2.circlepath", style: .sidebarGhost) { [weak self] in
         self?.handleSidebarUpdateButton()
     }
@@ -380,13 +383,19 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         topEngineRow.distribution = .fill
         topEngineRow.spacing = 8
 
+        let recoveryRow = NSStackView(views: [recoveryGuideBtn, makeFlexSpacer()])
+        recoveryRow.orientation = .horizontal
+        recoveryRow.alignment = .centerY
+        recoveryRow.distribution = .fill
+        recoveryRow.spacing = 6
+
         let actionEngineRow = NSStackView(views: [checkUpdateBtn, locateAgeBtn, makeFlexSpacer()])
         actionEngineRow.orientation = .horizontal
         actionEngineRow.alignment = .centerY
         actionEngineRow.distribution = .fill
         actionEngineRow.spacing = 6
 
-        let engineOuter = NSStackView(views: [topEngineRow, actionEngineRow])
+        let engineOuter = NSStackView(views: [topEngineRow, recoveryRow, actionEngineRow])
         engineOuter.orientation = .vertical
         engineOuter.alignment = .leading
         engineOuter.spacing = 8
@@ -399,6 +408,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             engineOuter.leadingAnchor.constraint(equalTo: engineBox.leadingAnchor, constant: 12),
             engineOuter.trailingAnchor.constraint(equalTo: engineBox.trailingAnchor, constant: -10),
             topEngineRow.widthAnchor.constraint(equalTo: engineOuter.widthAnchor),
+            recoveryRow.widthAnchor.constraint(equalTo: engineOuter.widthAnchor),
             actionEngineRow.widthAnchor.constraint(equalTo: engineOuter.widthAnchor)
         ])
 
@@ -1947,6 +1957,109 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                 showError(error.localizedDescription)
             }
             isBusy = false
+        }
+    }
+
+    // MARK: - Offline Recovery & Future Decryptor Guide
+
+    private func showRecoveryGuideDialog() {
+        let guideText = """
+        SALVAGE — OFFLINE RECOVERY & LONG-TERM DECRYPTOR GUIDE
+        ====================================================================
+
+        SalvAge writes standard, unmodified age-encryption.org/v1 files with
+        zero proprietary wrapping. You never need SalvAge (or a Mac) to
+        decrypt your files.
+
+        --------------------------------------------------------------------
+        1. AUTOMATED RECOVERY KIT SCRIPT (IN THE SALVAGE REPO)
+        --------------------------------------------------------------------
+        To download a self-contained offline kit (C2SP specs, Go source code,
+        and static binaries for macOS, Linux, and Windows with SHA-256 sums),
+        run the helper script from the SalvAge repository:
+
+          git clone https://github.com/similar-bespoke/age-macos.git
+          cd age-macos
+          ./scripts/create_recovery_kit.sh --archive
+
+        Store the resulting folder or .tar.gz UNENCRYPTED next to your
+        encrypted backups.
+
+        --------------------------------------------------------------------
+        2. IF THE SALVAGE GITHUB REPO IS DELETED OR UNAVAILABLE
+        --------------------------------------------------------------------
+        You can recreate a complete recovery kit directly from upstream:
+
+        A) Pre-built binaries & Go source (macOS, Linux, Windows, BSD):
+           • Reference implementation: https://github.com/FiloSottile/age/releases
+             Download the static binary for your OS plus age-vX.Y.Z-source.tar.gz
+           • Independent Rust implementation: https://github.com/str4d/rage
+
+        B) Decrypting on any platform (CLI):
+           • Passphrase file:
+               age -d -o output.txt secret.txt.age
+           • Key file (Post-Quantum ML-KEM-768+X25519 or Classic X25519):
+               age -d -i path/to/your-key.txt -o output.txt secret.txt.age
+
+        C) Rebuilding 'age' from Go source:
+             tar -xzf age-vX.Y.Z-source.tar.gz && cd age-*
+             go build -o age ./cmd/age
+
+        --------------------------------------------------------------------
+        3. REBUILDING A DECRYPTOR FROM SCRATCH (FAR FUTURE / NO BINARIES)
+        --------------------------------------------------------------------
+        Save the official age v1 specification alongside your backups:
+          • https://c2sp.org/age
+          • https://raw.githubusercontent.com/C2SP/C2SP/main/age.md
+
+        The age-encryption.org/v1 format is small, frozen, and uses only
+        standard cryptographic primitives present in standard libraries:
+          • Payload:         STREAM ChaCha20-Poly1305 (64 KiB chunks) + HKDF-SHA-256
+          • Passphrase wrap: scrypt KDF -> ChaCha20-Poly1305
+          • Post-Quantum:    ML-KEM-768 (NIST FIPS 203) + X25519 hybrid KEM
+          • Classic key:     X25519 (RFC 7748)
+
+        Tip: For 20+ year cold storage, a 24-word BIP-39 passphrase (scrypt)
+        is quantum-safe and is the simplest stanza in age.md to re-implement.
+        """
+
+        let alert = NSAlert()
+        alert.messageText = "Offline Recovery & Future Decryptor Guide"
+        alert.informativeText = "SalvAge does not download or run remote scripts. Use this offline guide to create a recovery kit or decrypt your .age files on any platform—even if SalvAge is no longer available."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Save Guide as .txt…")
+        alert.addButton(withTitle: "Copy Guide")
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 340))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = true
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 544, height: 340))
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.string = guideText
+        scroll.documentView = textView
+
+        alert.accessoryView = scroll
+
+        let choice = alert.runModal()
+        if choice == .alertSecondButtonReturn {
+            if let url = saveFilePanel(title: "Save Offline Recovery Guide", defaultName: "SalvAge-Recovery-Guide.txt") {
+                do {
+                    try guideText.write(to: url, atomically: true, encoding: .utf8)
+                    showSuccess("Saved offline recovery guide to \(url.path)")
+                } catch {
+                    showError("Failed to save recovery guide: \(error.localizedDescription)")
+                }
+            }
+        } else if choice == .alertThirdButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(guideText, forType: .string)
+            showSuccess("Copied offline recovery guide to clipboard.")
         }
     }
 
