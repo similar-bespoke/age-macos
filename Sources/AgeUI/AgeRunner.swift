@@ -307,13 +307,14 @@ enum AgeRunner {
 
     // MARK: - Decryption (Atomic 0600 Temp File & Zero-Disk RAM Stream)
 
+    @discardableResult
     static func decryptWithPassphrase(
         agePath: String,
         inputPath: String,
         outputPath: String,
         passphrase: String,
         allowOverwrite: Bool
-    ) async throws {
+    ) async throws -> String {
         let exec = try requireAbsolutePath(agePath, label: "age binary path")
         let (resolvedInput, resolvedOutput) = try validateFilePaths(
             inputPath: inputPath,
@@ -325,7 +326,13 @@ enum AgeRunner {
         }
 
         // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error or timeout.
-        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: true, allowOverwrite: allowOverwrite) { tempOut in
+        // If the output filename has no extension, infers the file type from magic bytes / UTF-8 before publishing.
+        return try await withAtomicOutputFile(
+            destinationPath: resolvedOutput,
+            ownerOnly: true,
+            allowOverwrite: allowOverwrite,
+            inferExtensionIfMissing: true
+        ) { tempOut in
             let args = ["-d", "-o", tempOut, "--", resolvedInput]
             try await runPTYPassphrase(
                 executable: exec,
@@ -336,13 +343,14 @@ enum AgeRunner {
         }
     }
 
+    @discardableResult
     static func decryptWithIdentity(
         agePath: String,
         inputPath: String,
         outputPath: String,
         identityPath: String,
         allowOverwrite: Bool
-    ) async throws {
+    ) async throws -> String {
         let exec = try requireAbsolutePath(agePath, label: "age binary path")
         let (resolvedInput, resolvedOutput) = try validateFilePaths(
             inputPath: inputPath,
@@ -355,7 +363,13 @@ enum AgeRunner {
         }
 
         // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error.
-        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: true, allowOverwrite: allowOverwrite) { tempOut in
+        // If the output filename has no extension, infers the file type from magic bytes / UTF-8 before publishing.
+        return try await withAtomicOutputFile(
+            destinationPath: resolvedOutput,
+            ownerOnly: true,
+            allowOverwrite: allowOverwrite,
+            inferExtensionIfMissing: true
+        ) { tempOut in
             let args = ["-d", "-i", resolvedIdentity, "-o", tempOut, "--", resolvedInput]
             let result = try await runProcess(executable: exec, arguments: args)
             if result.exitCode != 0 {
@@ -811,12 +825,14 @@ enum AgeRunner {
 
     /// Pre-creates a sibling temporary file on the destination volume (`0600` when `ownerOnly` is true),
     /// runs `operation(tempPath)`, and atomically promotes it on success—or unlinks it on any failure.
+    @discardableResult
     private static func withAtomicOutputFile(
         destinationPath: String,
         ownerOnly: Bool,
         allowOverwrite: Bool,
+        inferExtensionIfMissing: Bool = false,
         operation: (String) async throws -> Void
-    ) async throws {
+    ) async throws -> String {
         let tempPath = makeSiblingTempPath(for: destinationPath)
         let createMode: mode_t = ownerOnly
             ? (S_IRUSR | S_IWUSR)
@@ -845,13 +861,90 @@ enum AgeRunner {
             }
         }
 
+        var finalDestination = destinationPath
+        var finalAllowOverwrite = allowOverwrite
+        if inferExtensionIfMissing,
+           (destinationPath as NSString).pathExtension.isEmpty,
+           let ext = detectFileExtension(atPath: tempPath) {
+            finalDestination = destinationPath + "." + ext
+            // Since the filename changed, require explicit overwrite approval if the new target exists.
+            finalAllowOverwrite = false
+        }
+
         try publishStagedFile(
             tempPath: tempPath,
-            destinationPath: destinationPath,
-            allowOverwrite: allowOverwrite,
+            destinationPath: finalDestination,
+            allowOverwrite: finalAllowOverwrite,
             trashReplacedItem: false
         )
         promoted = true
+        return finalDestination
+    }
+
+    /// Detects a common file extension from magic bytes (or UTF-8 text content) of a staged decrypted file.
+    private static func detectFileExtension(atPath path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var sample = (try? handle.read(upToCount: 4096)) ?? Data()
+        defer { zeroData(&sample) }
+        guard !sample.isEmpty else { return "txt" }
+
+        let bytes = [UInt8](sample)
+        func hasPrefix(_ sig: [UInt8]) -> Bool {
+            bytes.count >= sig.count && bytes.prefix(sig.count).elementsEqual(sig)
+        }
+
+        if hasPrefix([0x25, 0x50, 0x44, 0x46, 0x2D]) { return "pdf" }                           // %PDF-
+        if hasPrefix([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }          // PNG
+        if hasPrefix([0xFF, 0xD8, 0xFF]) { return "jpg" }                                         // JPEG
+        if hasPrefix([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || hasPrefix([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) {
+            return "gif"
+        }
+        if bytes.count >= 12,
+           hasPrefix([0x52, 0x49, 0x46, 0x46]),
+           Array(bytes[8..<12]) == [0x57, 0x45, 0x42, 0x50] {
+            return "webp"
+        }
+        if hasPrefix([0x50, 0x4B, 0x03, 0x04]) {                                                  // ZIP / Office OOXML
+            if let ascii = String(bytes: bytes, encoding: .isoLatin1) {
+                if ascii.contains("word/") { return "docx" }
+                if ascii.contains("xl/") { return "xlsx" }
+                if ascii.contains("ppt/") { return "pptx" }
+            }
+            return "zip"
+        }
+        if hasPrefix([0x1F, 0x8B]) { return "gz" }
+        if hasPrefix([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) { return "7z" }
+        if hasPrefix([0x7B, 0x5C, 0x72, 0x74, 0x66]) { return "rtf" }                             // {\rtf
+        if hasPrefix([0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00]) {
+            return "sqlite"
+        }
+        if hasPrefix([0x49, 0x44, 0x33]) || hasPrefix([0xFF, 0xFB]) { return "mp3" }
+        if bytes.count >= 12, Array(bytes[4..<8]) == [0x66, 0x74, 0x79, 0x70] {                  // ISO BMFF (ftyp)
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii) ?? ""
+            if brand == "heic" || brand == "heix" || brand == "mif1" { return "heic" }
+            if brand == "qt  " { return "mov" }
+            return "mp4"
+        }
+
+        // Plaintext UTF-8 detection (no NUL bytes)
+        if !bytes.contains(0x00), let text = String(data: sample, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("<!DOCTYPE html") || trimmed.hasPrefix("<html") || trimmed.hasPrefix("<HTML") {
+                return "html"
+            }
+            if trimmed.hasPrefix("<?xml") {
+                return "xml"
+            }
+            if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
+               let fullData = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               (try? JSONSerialization.jsonObject(with: fullData)) != nil {
+                return "json"
+            }
+            return "txt"
+        }
+
+        return nil
     }
 
     // MARK: - Deadlock-Free & EPIPE-Safe Subprocess Execution

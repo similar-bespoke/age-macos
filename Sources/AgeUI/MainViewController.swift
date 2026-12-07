@@ -90,7 +90,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     }
 
     // MARK: - Decrypt State & Controls
-    private let decDestinationToggle = NordicPillToggle(items: ["RAM Viewer (No Disk)", "Save to File"])
+    private let decDestinationToggle = NordicPillToggle(items: ["RAM Viewer (No Disk)", "Decrypt from File"])
     private lazy var decDropWell = NordicDropWell(
         placeholder: "Drop an .age file here or click Browse…",
         symbolName: "lock.doc.fill"
@@ -793,7 +793,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             if isText {
                 if self.encOutputField.stringValue.isEmpty {
                     let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
-                    let ext = self.encArmorToggle.selectedIndex == 1 ? "secret.age.asc" : "secret.age"
+                    let ext = self.encArmorToggle.selectedIndex == 1 ? "secret.txt.age.asc" : "secret.txt.age"
                     self.encOutputField.stringValue = (desktop as NSString).appendingPathComponent(ext)
                     self.encConfirmedOverwritePath = nil
                 }
@@ -1420,8 +1420,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                     let methodNote = cachedReport.map { " [\($0.badgeTitle): \($0.stanzaTypes.joined(separator: ", "))]" } ?? ""
                     showSuccess("Unlocked in memory preview — nothing written to disk.\(methodNote)")
                 } else {
+                    let finalPath: String
                     if isPassphrase {
-                        try await AgeRunner.decryptWithPassphrase(
+                        finalPath = try await AgeRunner.decryptWithPassphrase(
                             agePath: agePath,
                             inputPath: inputPath,
                             outputPath: outputPath,
@@ -1429,7 +1430,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                             allowOverwrite: allowOverwrite
                         )
                     } else {
-                        try await AgeRunner.decryptWithIdentity(
+                        finalPath = try await AgeRunner.decryptWithIdentity(
                             agePath: agePath,
                             inputPath: inputPath,
                             outputPath: outputPath,
@@ -1437,10 +1438,12 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                             allowOverwrite: allowOverwrite
                         )
                     }
+                    decOutputField.stringValue = finalPath
                     decConfirmedOverwritePath = nil
-                    showSuccess("Decrypted (mode 0600) to \(outputPath)")
+                    showSuccess("Decrypted (mode 0600) to \(finalPath)")
                 }
             } catch AgeError.outputAlreadyExists(let path) {
+                decOutputField.stringValue = path
                 confirmOverwrite(path: path) {
                     self.decConfirmedOverwritePath = AgeRunner.standardizeAbsolutePath(path)
                     if isPassphrase {
