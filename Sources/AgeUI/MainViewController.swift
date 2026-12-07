@@ -66,6 +66,23 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     private let encPassphraseSection = NSStackView()
     private let encPassphraseField = NSSecureTextField()
     private let encConfirmPassphraseField = NSSecureTextField()
+    private lazy var encGenerateBIP39Btn = NordicButton(title: "Generate 24-Word BIP-39", symbolName: "die.face.5.fill", style: .secondary) { [weak self] in
+        self?.generateBIP39PassphraseTapped()
+    }
+    private let encMnemonicBox = NSStackView()
+    private let encMnemonicTimerPill = NordicSurfaceView(fillColor: NordicTheme.amberBg, cornerRadius: 10)
+    private let encMnemonicTimerLabel = NSTextField(labelWithString: "")
+    private lazy var encCopyMnemonicBtn = NordicButton(title: "Copy 24 Words", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
+        self?.copyActiveMnemonicPhrase()
+    }
+    private lazy var encHideMnemonicBtn = NordicButton(title: "Hide Phrase", symbolName: "eye.slash", style: .dangerSubtle) { [weak self] in
+        self?.clearGeneratedMnemonicDisplay(clearFieldsToo: false)
+    }
+    private let encMnemonicScroll = NSTextView.scrollableTextView()
+    private var encMnemonicTextView: NSTextView { encMnemonicScroll.documentView as! NSTextView }
+    private var encMnemonicRawPhrase = ""
+    private var encMnemonicTimer: Timer?
+    private var encMnemonicRemainingSeconds = 0
 
     private let encCipherBox = NordicCipherSummaryBox(sectionTitle: "ACTIVE CRYPTOGRAPHY (PRE-ENCRYPT)")
     private lazy var encPrimaryBtn = NordicButton(title: "Encrypt (Post-Quantum)", symbolName: "lock.fill", style: .primary) { [weak self] in
@@ -469,18 +486,72 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         encPassphraseSection.orientation = .vertical
         encPassphraseSection.alignment = .leading
         encPassphraseSection.spacing = 8
-        let passBox1 = NordicFieldBox(field: encPassphraseField, placeholder: "Enter passphrase…")
+
+        let passHdr = NSStackView(views: [
+            makeSectionLabel("PASSPHRASE (CUSTOM OR 24-WORD BITCOIN BIP-39 MNEMONIC)"),
+            makeFlexSpacer(),
+            encGenerateBIP39Btn
+        ])
+        passHdr.orientation = .horizontal
+        passHdr.alignment = .centerY
+        passHdr.distribution = .fill
+
+        let passBox1 = NordicFieldBox(field: encPassphraseField, placeholder: "Enter passphrase (or generate 24 words)…")
         let passBox2 = NordicFieldBox(field: encConfirmPassphraseField, placeholder: "Confirm passphrase…")
         let passRow = NSStackView(views: [passBox1, passBox2])
         passRow.orientation = .horizontal
         passRow.distribution = .fillEqually
         passRow.spacing = 10
-        let passHint = NSTextField(labelWithString: "Symmetric scrypt KDF via isolated PTY (echo disabled). Quantum-resistant against Shor's algorithm.")
+
+        // Ephemeral 24-Word BIP-39 Backup Grid (hidden until generated)
+        encMnemonicBox.orientation = .vertical
+        encMnemonicBox.alignment = .leading
+        encMnemonicBox.spacing = 6
+
+        encMnemonicTimerLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        encMnemonicTimerLabel.textColor = NordicTheme.amberText
+        encMnemonicTimerLabel.translatesAutoresizingMaskIntoConstraints = false
+        encMnemonicTimerPill.addSubview(encMnemonicTimerLabel)
+        encMnemonicTimerPill.setContentHuggingPriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            encMnemonicTimerPill.heightAnchor.constraint(equalToConstant: 22),
+            encMnemonicTimerLabel.leadingAnchor.constraint(equalTo: encMnemonicTimerPill.leadingAnchor, constant: 9),
+            encMnemonicTimerLabel.trailingAnchor.constraint(equalTo: encMnemonicTimerPill.trailingAnchor, constant: -9),
+            encMnemonicTimerLabel.centerYAnchor.constraint(equalTo: encMnemonicTimerPill.centerYAnchor)
+        ])
+
+        let mnemHdr = NSStackView(views: [encMnemonicTimerPill, makeFlexSpacer(), encCopyMnemonicBtn, encHideMnemonicBtn])
+        mnemHdr.orientation = .horizontal
+        mnemHdr.alignment = .centerY
+        mnemHdr.distribution = .fill
+        mnemHdr.spacing = 8
+
+        configureSecureTextView(encMnemonicTextView)
+        encMnemonicTextView.isEditable = false
+        styleTextScrollView(encMnemonicScroll, height: 112)
+
+        let mnemFoot = NSTextField(labelWithString: "Write down all 24 words in order (01–24). When decrypting, enter the 24 lowercase words separated by single spaces.")
+        mnemFoot.font = .systemFont(ofSize: 10.5, weight: .medium)
+        mnemFoot.textColor = NordicTheme.amberText
+
+        encMnemonicBox.addArrangedSubview(mnemHdr)
+        encMnemonicBox.addArrangedSubview(encMnemonicScroll)
+        encMnemonicBox.addArrangedSubview(mnemFoot)
+        mnemHdr.widthAnchor.constraint(equalTo: encMnemonicBox.widthAnchor).isActive = true
+        encMnemonicScroll.widthAnchor.constraint(equalTo: encMnemonicBox.widthAnchor).isActive = true
+        encMnemonicBox.isHidden = true
+
+        let passHint = NSTextField(labelWithString: "Symmetric scrypt KDF via isolated PTY (echo disabled). 24-word BIP-39 provides 256 bits of CSPRNG entropy.")
         passHint.font = .systemFont(ofSize: 11)
         passHint.textColor = NordicTheme.inkMuted
+
+        encPassphraseSection.addArrangedSubview(passHdr)
         encPassphraseSection.addArrangedSubview(passRow)
+        encPassphraseSection.addArrangedSubview(encMnemonicBox)
         encPassphraseSection.addArrangedSubview(passHint)
+        passHdr.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
         passRow.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
+        encMnemonicBox.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
         encPassphraseSection.isHidden = true
         credCard.addFullWidth(encPassphraseSection)
 
@@ -732,6 +803,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
             let isKeyMode = (idx == 0)
             self.encPublicKeySection.isHidden = !isKeyMode
             self.encPassphraseSection.isHidden = isKeyMode
+            if isKeyMode {
+                self.clearGeneratedMnemonicDisplay(clearFieldsToo: true)
+            }
             self.updateEncryptButtonTitle()
             self.refreshPlannedEncryptCipherBox()
         }
@@ -800,6 +874,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         }
         if index != 0 {
             clearEncryptText()
+            clearGeneratedMnemonicDisplay(clearFieldsToo: true)
         }
         clearStatus()
     }
@@ -1017,6 +1092,58 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         }
     }
 
+    private func generateBIP39PassphraseTapped() {
+        do {
+            let words = try BIP39Generator.generate24Words()
+            let phrase = words.joined(separator: " ")
+            encPassphraseField.stringValue = phrase
+            encConfirmPassphraseField.stringValue = phrase
+            encMnemonicRawPhrase = phrase
+
+            encMnemonicTimer?.invalidate()
+            encMnemonicTextView.string = BIP39Generator.formatWalletGrid(words)
+            encMnemonicBox.isHidden = false
+            encMnemonicRemainingSeconds = 90
+            encMnemonicTimerLabel.stringValue = "⏱ 256-bit BIP-39 Backup · Auto-hides in \(encMnemonicRemainingSeconds)s"
+
+            encMnemonicTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.encMnemonicRemainingSeconds -= 1
+                if self.encMnemonicRemainingSeconds <= 0 {
+                    self.clearGeneratedMnemonicDisplay(clearFieldsToo: false)
+                    self.showSuccess("24-word recovery display hidden (passphrase remains armed for encryption).")
+                } else {
+                    self.encMnemonicTimerLabel.stringValue = "⏱ 256-bit BIP-39 Backup · Auto-hides in \(self.encMnemonicRemainingSeconds)s"
+                }
+            }
+            showSuccess("Generated 24-word BIP-39 passphrase (256-bit entropy). Record all 24 words before encrypting.")
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
+    private func copyActiveMnemonicPhrase() {
+        guard !encMnemonicRawPhrase.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(encMnemonicRawPhrase, forType: .string)
+        showSuccess("24-word BIP-39 passphrase copied to clipboard.")
+    }
+
+    func clearGeneratedMnemonicDisplay(clearFieldsToo: Bool) {
+        encMnemonicTimer?.invalidate()
+        encMnemonicTimer = nil
+        encMnemonicRemainingSeconds = 0
+        encMnemonicRawPhrase = ""
+        encMnemonicTextView.string = ""
+        encMnemonicTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        encMnemonicTimerLabel.stringValue = ""
+        encMnemonicBox.isHidden = true
+        if clearFieldsToo {
+            encPassphraseField.stringValue = ""
+            encConfirmPassphraseField.stringValue = ""
+        }
+    }
+
     func clearEncryptText() {
         encPlaintextView.string = ""
         encPlaintextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
@@ -1050,6 +1177,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
 
         encPassphraseField.stringValue = ""
         encConfirmPassphraseField.stringValue = ""
+        clearGeneratedMnemonicDisplay(clearFieldsToo: false)
 
         isBusy = true
         clearStatus()

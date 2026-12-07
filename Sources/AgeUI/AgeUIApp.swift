@@ -28,8 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isMovableByWindowBackground = false
         window.isRestorable = false
         window.backgroundColor = NordicTheme.workspaceBg
-        window.setContentSize(NSSize(width: 830, height: 740))
-        window.minSize = NSSize(width: 750, height: 685)
+        window.setContentSize(NSSize(width: 830, height: 780))
+        window.minSize = NSSize(width: 750, height: 700)
         window.center()
         window.makeKeyAndOrderFront(nil)
         self.window = window
@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         mainVC?.clearDecryptedPreview()
         mainVC?.clearEncryptText()
+        mainVC?.clearGeneratedMnemonicDisplay(clearFieldsToo: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -197,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func wipeBuffersFromMenu() {
         mainVC?.clearDecryptedPreview()
         mainVC?.clearEncryptText()
+        mainVC?.clearGeneratedMnemonicDisplay(clearFieldsToo: true)
     }
 
     @objc private func openAgeDocs() {

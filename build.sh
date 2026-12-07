@@ -13,6 +13,7 @@ fi
 
 SWIFT_SOURCES=(
     Sources/AgeUI/AgeRunner.swift
+    Sources/AgeUI/BIP39Generator.swift
     Sources/AgeUI/NordicComponents.swift
     Sources/AgeUI/MainViewController.swift
     Sources/AgeUI/AgeUIApp.swift
