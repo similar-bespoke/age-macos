@@ -66,6 +66,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private let encPassphraseSection = NSStackView()
     private let encPassphraseField = NSSecureTextField()
     private let encConfirmPassphraseField = NSSecureTextField()
+    private let encStrengthMeter = NordicStrengthMeter()
+    private var encPassphraseIsGeneratedBIP39 = false
     private lazy var encGenerateBIP39Btn = NordicButton(title: "Generate 24-Word BIP-39", symbolName: "die.face.5.fill", style: .secondary) { [weak self] in
         self?.generateBIP39PassphraseTapped()
     }
@@ -176,6 +178,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         encOutputField.delegate = self
         decOutputField.delegate = self
         encRecipientsFileField.delegate = self
+        encPassphraseField.delegate = self
         wireCallbacks()
         refreshPlannedEncryptCipherBox()
         selectPage(0)
@@ -200,6 +203,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             }
         } else if field === encRecipientsFileField {
             refreshPlannedEncryptCipherBox()
+        } else if field === encPassphraseField {
+            encPassphraseIsGeneratedBIP39 = false
+            refreshPassphraseStrengthMeter()
         }
     }
 
@@ -262,7 +268,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2"
         let verPill = NordicSurfaceView(
             fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
             borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
@@ -607,12 +613,16 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         passHint.font = .systemFont(ofSize: 11)
         passHint.textColor = NordicTheme.inkMuted
 
+        encStrengthMeter.isHidden = true
+
         encPassphraseSection.addArrangedSubview(passHdr)
         encPassphraseSection.addArrangedSubview(passRow)
+        encPassphraseSection.addArrangedSubview(encStrengthMeter)
         encPassphraseSection.addArrangedSubview(encMnemonicBox)
         encPassphraseSection.addArrangedSubview(passHint)
         passHdr.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
         passRow.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
+        encStrengthMeter.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
         encMnemonicBox.widthAnchor.constraint(equalTo: encPassphraseSection.widthAnchor).isActive = true
         encPassphraseSection.isHidden = true
         credCard.addFullWidth(encPassphraseSection)
@@ -1170,7 +1180,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             let phrase = words.joined(separator: " ")
             encPassphraseField.stringValue = phrase
             encConfirmPassphraseField.stringValue = phrase
+            encPassphraseIsGeneratedBIP39 = true
             encMnemonicRawPhrase = phrase
+            refreshPassphraseStrengthMeter()
 
             encMnemonicTimer?.invalidate()
             encMnemonicTextView.string = BIP39Generator.formatWalletGrid(words)
@@ -1235,6 +1247,20 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         if clearFieldsToo {
             encPassphraseField.stringValue = ""
             encConfirmPassphraseField.stringValue = ""
+            encPassphraseIsGeneratedBIP39 = false
+            refreshPassphraseStrengthMeter()
+        }
+    }
+
+    private func refreshPassphraseStrengthMeter() {
+        let current = encPassphraseField.stringValue
+        if current.isEmpty {
+            encStrengthMeter.reset()
+            encStrengthMeter.isHidden = true
+        } else {
+            let assessment = PassphraseStrength.evaluate(current, isGeneratedBIP39: encPassphraseIsGeneratedBIP39)
+            encStrengthMeter.update(assessment)
+            encStrengthMeter.isHidden = false
         }
     }
 
@@ -1253,10 +1279,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
     private func encryptTapped() {
         let approved = isOverwriteApproved(for: encOutputField.stringValue, confirmedPath: encConfirmedOverwritePath)
-        runEncrypt(allowOverwrite: approved)
+        runEncrypt(allowOverwrite: approved, skipWeakPassphraseWarning: false)
     }
 
-    private func runEncrypt(allowOverwrite: Bool) {
+    private func runEncrypt(allowOverwrite: Bool, skipWeakPassphraseWarning: Bool = false) {
         guard let agePath = binaries.age else {
             showError(AgeError.binaryNotFound("age").localizedDescription)
             return
@@ -1272,6 +1298,26 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             return
         }
 
+        if isPassphrase && !skipWeakPassphraseWarning && !pass.isEmpty {
+            let assessment = PassphraseStrength.evaluate(pass, isGeneratedBIP39: encPassphraseIsGeneratedBIP39)
+            if assessment.tier == .weak {
+                let alert = NSAlert()
+                alert.messageText = "Weak Passphrase Warning"
+                alert.informativeText = "\(assessment.detail)\n\nA weak passphrase is the easiest part of an encrypted archive to attack offline and weakens the rest of SalvAge's cryptography."
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Use 24-Word BIP-39 Instead")
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Encrypt Anyway")
+                let choice = alert.runModal()
+                if choice == .alertFirstButtonReturn {
+                    generateBIP39PassphraseTapped()
+                    return
+                } else if choice != .alertThirdButtonReturn {
+                    return
+                }
+            }
+        }
+
         let inputPath = encDropWell.pathField.stringValue
         let plaintext = encPlaintextView.string
         let outputPath = encOutputField.stringValue
@@ -1280,6 +1326,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         encPassphraseField.stringValue = ""
         encConfirmPassphraseField.stringValue = ""
+        encPassphraseIsGeneratedBIP39 = false
+        refreshPassphraseStrengthMeter()
         clearGeneratedMnemonicDisplay(clearFieldsToo: false)
 
         isBusy = true

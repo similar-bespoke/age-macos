@@ -816,3 +816,95 @@ final class NordicCipherSummaryBox: NSView {
         }
     }
 }
+
+// MARK: - Offline Passphrase Strength Meter
+
+final class NordicStrengthMeter: NSView {
+    private var segments: [NordicSurfaceView] = []
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let barRow = NSStackView()
+        barRow.orientation = .horizontal
+        barRow.distribution = .fillEqually
+        barRow.spacing = 5
+        barRow.translatesAutoresizingMaskIntoConstraints = false
+        for _ in 0..<4 {
+            let seg = NordicSurfaceView(fillColor: NordicTheme.pillTrackBg, cornerRadius: 2.5)
+            seg.heightAnchor.constraint(equalToConstant: 5).isActive = true
+            segments.append(seg)
+            barRow.addArrangedSubview(seg)
+        }
+
+        badgeLabel.font = .systemFont(ofSize: 11, weight: .bold)
+        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        detailLabel.textColor = NordicTheme.inkMuted
+        detailLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textRow = NSStackView(views: [badgeLabel, detailLabel])
+        textRow.orientation = .horizontal
+        textRow.alignment = .firstBaseline
+        textRow.distribution = .fill
+        textRow.spacing = 8
+
+        let stack = NSStackView(views: [barRow, textRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            barRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            textRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(_ assessment: PassphraseAssessment) {
+        let filledCount: Int
+        let accent: NSColor
+        switch assessment.tier {
+        case .weak:
+            filledCount = 1
+            accent = NordicTheme.dangerText
+        case .moderate:
+            filledCount = 2
+            accent = NordicTheme.amberText
+        case .strong:
+            filledCount = 3
+            accent = NordicTheme.cobalt
+        case .cryptographic:
+            filledCount = 4
+            accent = NordicTheme.emerald
+        }
+
+        for (idx, seg) in segments.enumerated() {
+            seg.fillColor = (idx < filledCount) ? accent : NordicTheme.pillTrackBg
+        }
+        badgeLabel.textColor = accent
+        badgeLabel.stringValue = assessment.label
+        detailLabel.stringValue = assessment.detail
+    }
+
+    func reset() {
+        for seg in segments {
+            seg.fillColor = NordicTheme.pillTrackBg
+        }
+        badgeLabel.stringValue = ""
+        detailLabel.stringValue = ""
+    }
+}

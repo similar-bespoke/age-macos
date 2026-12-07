@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 SDK_PATH="$(xcrun --show-sdk-path)"
 MIN_MACOS="13.0"
 APP_NAME="SalvAge"
-APP_VERSION="1.1"
-BUILD_NUMBER="1.1.0"
+APP_VERSION="1.2"
+BUILD_NUMBER="1.2.0"
 UNIVERSAL=false
 
 if [[ "${1:-}" == "--universal" ]]; then
@@ -17,6 +17,7 @@ fi
 SWIFT_SOURCES=(
     Sources/AgeUI/AgeRunner.swift
     Sources/AgeUI/BIP39Generator.swift
+    Sources/AgeUI/PassphraseStrength.swift
     Sources/AgeUI/NordicComponents.swift
     Sources/AgeUI/MainViewController.swift
     Sources/AgeUI/AgeUIApp.swift

@@ -2,7 +2,7 @@
   <img src="Resources/AppIcon.png" alt="SalvAge Quantum Icon" width="72" />
 </p>
 
-# SalvAge (`v1.1`)
+# SalvAge (`v1.2`)
 
 A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https://github.com/FiloSottile/age) — designed to eliminate lingering plaintext files on disk and default to **Post-Quantum Hybrid (`ML-KEM-768 + X25519`)** encryption.
 
@@ -14,7 +14,7 @@ A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https:
 
 - **Post-Quantum Encryption by Default (`mlkem768x25519`)**
   - Defaults to `age` v1.3+/v1.4+ **ML-KEM-768 + X25519** hybrid recipients (`age1pq1…`) and direct identity encryption (`age -e -i key.txt`, so you never have to copy-paste ~2,000-character PQ public keys).
-  - Includes one-click `0600` atomic Post-Quantum keypair generation, optional **ASCII Armor (`-a` PEM)** output, and `scrypt` passphrase mode with an optional **24-word Bitcoin-style BIP-39 recovery phrase generator** (256-bit `SecRandomCopyBytes` OS entropy + SHA-256 checksum).
+  - Includes one-click `0600` atomic Post-Quantum keypair generation, optional **ASCII Armor (`-a` PEM)** output, and `scrypt` passphrase mode with an optional **24-word Bitcoin-style BIP-39 recovery phrase generator** (256-bit `SecRandomCopyBytes` OS entropy + SHA-256 checksum) and a **100% offline passphrase strength estimator** that warns before encrypting with weak or predictable passphrases.
 - **Zero-Disk Plaintext Workflows & Atomic `0600` Output**
   - **RAM Preview (Decrypt)**: Streams decrypted UTF-8 text straight from `age`'s `stdout` pipe into an isolated read-only preview (no temp file written to your SSD), complete with a **60-second auto-clear countdown**, tab-switch clear, and quit clear.
   - **Decrypt to File**: Stages output in a `0600` sibling temporary file that is unlinked on any error and atomically promoted only on exit code `0`.
