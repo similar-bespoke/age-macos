@@ -1,0 +1,21 @@
+# Build outputs & app bundles (keep repository 100% auditable source)
+.build/
+AgeUI.app/
+*.zip
+SHA256SUMS.txt
+
+# SwiftPM / Xcode
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+
+# macOS metadata
+.DS_Store
+
+# Never commit encrypted test artifacts or private key files
+*.age
+*.age.asc
+*key*.txt
+*.pem
+*.key

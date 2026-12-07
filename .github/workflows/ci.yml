@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build & Verify Universal App Bundle
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install age via Homebrew
+        run: brew install age
+
+      - name: Build native AgeUI.app
+        run: ./build.sh
+
+      - name: Build Universal (arm64 + x86_64) AgeUI.app
+        run: ./build.sh --universal
+
+      - name: Verify Universal slices & zero third-party dynamic libraries
+        run: |
+          BIN="AgeUI.app/Contents/MacOS/AgeUI"
+          lipo -info "$BIN"
+          lipo -info "$BIN" | grep -q "arm64"
+          lipo -info "$BIN" | grep -q "x86_64"
+          echo "--- Linked libraries ---"
+          otool -L "$BIN"
+          # Ensure every linked dylib/framework comes solely from /System/Library or /usr/lib
+          if otool -L "$BIN" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)'; then
+            echo "ERROR: Unexpected non-system dynamic library linked!"
+            exit 1
+          fi

@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0) when triggered manually"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Build & Publish Universal macOS Release
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Universal (arm64 + x86_64) AgeUI.app
+        run: ./build.sh --universal
+
+      - name: Verify architectures & linkage
+        run: |
+          BIN="AgeUI.app/Contents/MacOS/AgeUI"
+          lipo -info "$BIN"
+          otool -L "$BIN"
+
+      - name: Package zip & generate SHA-256 checksum
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent AgeUI.app AgeUI-macos-universal.zip
+          shasum -a 256 AgeUI-macos-universal.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgeUI-macos-universal
+          path: |
+            AgeUI-macos-universal.zip
+            SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            AgeUI-macos-universal.zip
+            SHA256SUMS.txt
