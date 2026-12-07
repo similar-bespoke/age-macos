@@ -30,7 +30,10 @@ struct BinaryPaths: Sendable {
     var ageInspect: String?
     var brew: String?
 
-    static let trustedSearchDirs = [
+    /// Standard macOS & Homebrew binary directories searched on startup.
+    /// Note: `/opt/homebrew/bin` and `/usr/local/bin` are user-writable in standard
+    /// Homebrew installations (same-user trust boundary; see SECURITY.md).
+    static let searchDirs = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin"
@@ -46,14 +49,23 @@ struct BinaryPaths: Sendable {
     }
 
     static func findExecutable(named name: String) -> String? {
-        let fm = FileManager.default
-        for dir in trustedSearchDirs {
+        for dir in searchDirs {
             let candidate = (dir as NSString).appendingPathComponent(name)
-            if fm.isExecutableFile(atPath: candidate) {
+            if isExecutableRegularFile(atPath: candidate) {
                 return candidate
             }
         }
         return nil
+    }
+
+    static func isExecutableRegularFile(atPath path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        return fm.isExecutableFile(atPath: path)
     }
 }
 
@@ -85,12 +97,15 @@ struct HomebrewUpdateStatus: Sendable {
 
 enum AgeRunner {
     static func version(agePath: String) async throws -> String {
-        let result = try await runProcess(executable: agePath, arguments: ["--version"])
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let result = try await runProcess(executable: exec, arguments: ["--version"])
         if result.exitCode != 0 {
             throw AgeError.executionFailed(result.stderr.isEmpty ? result.stdout : result.stderr)
         }
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    // MARK: - Encryption (Atomic Output Promotion)
 
     static func encryptWithPassphrase(
         agePath: String,
@@ -100,15 +115,27 @@ enum AgeRunner {
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
-        try validateFilePaths(inputPath: inputPath, outputPath: outputPath, allowOverwrite: allowOverwrite)
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let (resolvedInput, resolvedOutput) = try validateFilePaths(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            allowOverwrite: allowOverwrite
+        )
         guard !passphrase.isEmpty else {
             throw AgeError.invalidInput("Passphrase cannot be empty.")
         }
 
-        var args = ["-e", "-p"]
-        if armor { args.append("-a") }
-        args.append(contentsOf: ["-o", outputPath, inputPath])
-        try await runPTYPassphrase(executable: agePath, arguments: args, passphrase: passphrase)
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
+            var args = ["-e", "-p"]
+            if armor { args.append("-a") }
+            args.append(contentsOf: ["-o", tempOut, "--", resolvedInput])
+            try await runPTYPassphrase(
+                executable: exec,
+                arguments: args,
+                passphrase: passphrase,
+                expectsConfirmPrompt: true
+            )
+        }
     }
 
     static func encryptWithRecipients(
@@ -120,13 +147,21 @@ enum AgeRunner {
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
-        try validateFilePaths(inputPath: inputPath, outputPath: outputPath, allowOverwrite: allowOverwrite)
-        var args = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
-        args.append(contentsOf: ["-o", outputPath, inputPath])
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let (resolvedInput, resolvedOutput) = try validateFilePaths(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            allowOverwrite: allowOverwrite
+        )
+        let baseArgs = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
 
-        let result = try await runProcess(executable: agePath, arguments: args)
-        if result.exitCode != 0 {
-            throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
+            var args = baseArgs
+            args.append(contentsOf: ["-o", tempOut, "--", resolvedInput])
+            let result = try await runProcess(executable: exec, arguments: args)
+            if result.exitCode != 0 {
+                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            }
         }
     }
 
@@ -138,7 +173,8 @@ enum AgeRunner {
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
-        try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let resolvedOutput = try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
         guard !plaintext.isEmpty else {
             throw AgeError.invalidInput("Text to encrypt cannot be empty.")
         }
@@ -146,16 +182,19 @@ enum AgeRunner {
             throw AgeError.invalidInput("Passphrase cannot be empty.")
         }
 
-        var args = ["-e", "-p"]
-        if armor { args.append("-a") }
-        args.append(contentsOf: ["-o", outputPath])
-        let stdinData = Data(plaintext.utf8)
-        try await runPTYPassphrase(
-            executable: agePath,
-            arguments: args,
-            passphrase: passphrase,
-            stdinData: stdinData
-        )
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
+            var args = ["-e", "-p"]
+            if armor { args.append("-a") }
+            args.append(contentsOf: ["-o", tempOut])
+            let stdinData = Data(plaintext.utf8)
+            try await runPTYPassphrase(
+                executable: exec,
+                arguments: args,
+                passphrase: passphrase,
+                expectsConfirmPrompt: true,
+                stdinData: stdinData
+            )
+        }
     }
 
     static func encryptTextWithRecipients(
@@ -167,18 +206,22 @@ enum AgeRunner {
         armor: Bool = false,
         allowOverwrite: Bool
     ) async throws {
-        try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let resolvedOutput = try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
         guard !plaintext.isEmpty else {
             throw AgeError.invalidInput("Text to encrypt cannot be empty.")
         }
 
-        var args = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
-        args.append(contentsOf: ["-o", outputPath])
+        let baseArgs = try buildRecipientArgs(recipients: recipients, recipientsFile: recipientsFile, armor: armor)
 
-        let stdinData = Data(plaintext.utf8)
-        let result = try await runProcess(executable: agePath, arguments: args, stdinData: stdinData)
-        if result.exitCode != 0 {
-            throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: false, allowOverwrite: allowOverwrite) { tempOut in
+            var args = baseArgs
+            args.append(contentsOf: ["-o", tempOut])
+            let stdinData = Data(plaintext.utf8)
+            let result = try await runProcess(executable: exec, arguments: args, stdinData: stdinData)
+            if result.exitCode != 0 {
+                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            }
         }
     }
 
@@ -190,11 +233,12 @@ enum AgeRunner {
     }
 
     private static func classifyKeyOrRecipientsFile(atPath path: String) throws -> KeyFileClassification {
-        guard FileManager.default.isReadableFile(atPath: path) else {
-            throw AgeError.invalidInput("Key / recipients file is not readable: \(path)")
+        let resolved = try requireAbsolutePath(path, label: "Key / recipients file path")
+        guard FileManager.default.isReadableFile(atPath: resolved) else {
+            throw AgeError.invalidInput("Key / recipients file is not readable: \(resolved)")
         }
-        guard let handle = FileHandle(forReadingAtPath: path) else {
-            throw AgeError.invalidInput("Could not open file: \(path)")
+        guard let handle = FileHandle(forReadingAtPath: resolved) else {
+            throw AgeError.invalidInput("Could not open file: \(resolved)")
         }
         defer { try? handle.close() }
         var sample = (try? handle.read(upToCount: 16_384)) ?? Data()
@@ -248,17 +292,20 @@ enum AgeRunner {
             args.append(contentsOf: ["-r", r])
         }
         if let rf = recipientsFile, !rf.isEmpty {
-            let kind = try classifyKeyOrRecipientsFile(atPath: rf)
+            let resolvedRF = try requireAbsolutePath(rf, label: "Key / recipients file path")
+            let kind = try classifyKeyOrRecipientsFile(atPath: resolvedRF)
             switch kind {
             case .identityPQ, .identityClassic:
                 // Upstream `age -e -i` encrypts directly to the identity file's public key(s).
-                args.append(contentsOf: ["-i", rf])
+                args.append(contentsOf: ["-i", resolvedRF])
             case .recipientsPQ, .recipientsMixed:
-                args.append(contentsOf: ["-R", rf])
+                args.append(contentsOf: ["-R", resolvedRF])
             }
         }
         return args
     }
+
+    // MARK: - Decryption (Atomic 0600 Temp File & Zero-Disk RAM Stream)
 
     static func decryptWithPassphrase(
         agePath: String,
@@ -267,13 +314,26 @@ enum AgeRunner {
         passphrase: String,
         allowOverwrite: Bool
     ) async throws {
-        try validateFilePaths(inputPath: inputPath, outputPath: outputPath, allowOverwrite: allowOverwrite)
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let (resolvedInput, resolvedOutput) = try validateFilePaths(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            allowOverwrite: allowOverwrite
+        )
         guard !passphrase.isEmpty else {
             throw AgeError.invalidInput("Passphrase cannot be empty.")
         }
 
-        let args = ["-d", "-o", outputPath, inputPath]
-        try await runPTYPassphrase(executable: agePath, arguments: args, passphrase: passphrase)
+        // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error or timeout.
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: true, allowOverwrite: allowOverwrite) { tempOut in
+            let args = ["-d", "-o", tempOut, "--", resolvedInput]
+            try await runPTYPassphrase(
+                executable: exec,
+                arguments: args,
+                passphrase: passphrase,
+                expectsConfirmPrompt: false
+            )
+        }
     }
 
     static func decryptWithIdentity(
@@ -283,15 +343,24 @@ enum AgeRunner {
         identityPath: String,
         allowOverwrite: Bool
     ) async throws {
-        try validateFilePaths(inputPath: inputPath, outputPath: outputPath, allowOverwrite: allowOverwrite)
-        guard FileManager.default.isReadableFile(atPath: identityPath) else {
-            throw AgeError.invalidInput("Identity (key) file is not readable: \(identityPath)")
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let (resolvedInput, resolvedOutput) = try validateFilePaths(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            allowOverwrite: allowOverwrite
+        )
+        let resolvedIdentity = try requireAbsolutePath(identityPath, label: "Identity key file path")
+        guard FileManager.default.isReadableFile(atPath: resolvedIdentity) else {
+            throw AgeError.invalidInput("Identity (key) file is not readable: \(resolvedIdentity)")
         }
 
-        let args = ["-d", "-i", identityPath, "-o", outputPath, inputPath]
-        let result = try await runProcess(executable: agePath, arguments: args)
-        if result.exitCode != 0 {
-            throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+        // Pre-creates a 0600 sibling temp file; unlinks on any chunk authentication error.
+        try await withAtomicOutputFile(destinationPath: resolvedOutput, ownerOnly: true, allowOverwrite: allowOverwrite) { tempOut in
+            let args = ["-d", "-i", resolvedIdentity, "-o", tempOut, "--", resolvedInput]
+            let result = try await runProcess(executable: exec, arguments: args)
+            if result.exitCode != 0 {
+                throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
+            }
         }
     }
 
@@ -301,18 +370,18 @@ enum AgeRunner {
         passphrase: String,
         maxBytes: Int = 10 * 1024 * 1024
     ) async throws -> String {
-        guard !inputPath.isEmpty, FileManager.default.isReadableFile(atPath: inputPath) else {
-            throw AgeError.invalidInput("Input file does not exist or is not readable.")
-        }
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let resolvedInput = try validateReadableInputPath(inputPath)
         guard !passphrase.isEmpty else {
             throw AgeError.invalidInput("Passphrase cannot be empty.")
         }
 
-        let args = ["-d", inputPath]
+        let args = ["-d", "--", resolvedInput]
         var data = try await runPTYPassphrase(
-            executable: agePath,
+            executable: exec,
             arguments: args,
             passphrase: passphrase,
+            expectsConfirmPrompt: false,
             captureStdout: true,
             maxStdoutBytes: maxBytes
         )
@@ -330,15 +399,15 @@ enum AgeRunner {
         identityPath: String,
         maxBytes: Int = 10 * 1024 * 1024
     ) async throws -> String {
-        guard !inputPath.isEmpty, FileManager.default.isReadableFile(atPath: inputPath) else {
-            throw AgeError.invalidInput("Input file does not exist or is not readable.")
-        }
-        guard FileManager.default.isReadableFile(atPath: identityPath) else {
-            throw AgeError.invalidInput("Identity (key) file is not readable: \(identityPath)")
+        let exec = try requireAbsolutePath(agePath, label: "age binary path")
+        let resolvedInput = try validateReadableInputPath(inputPath)
+        let resolvedIdentity = try requireAbsolutePath(identityPath, label: "Identity key file path")
+        guard FileManager.default.isReadableFile(atPath: resolvedIdentity) else {
+            throw AgeError.invalidInput("Identity (key) file is not readable: \(resolvedIdentity)")
         }
 
-        let args = ["-d", "-i", identityPath, inputPath]
-        var data = try await runProcessRawStdout(executable: agePath, arguments: args, maxBytes: maxBytes)
+        let args = ["-d", "-i", resolvedIdentity, "--", resolvedInput]
+        var data = try await runProcessRawStdout(executable: exec, arguments: args, maxBytes: maxBytes)
         defer { zeroData(&data) }
 
         guard let text = String(data: data, encoding: .utf8) else {
@@ -347,31 +416,39 @@ enum AgeRunner {
         return text
     }
 
-    /// Generates a new age keypair directly to `outputPath` with 0600 permissions,
-    /// defaulting to Post-Quantum Hybrid (`ML-KEM-768 + X25519`, `-pq`).
+    // MARK: - Keypair Generation (Atomic Replacement Without Pre-Deletion)
+
+    /// Generates a new age keypair to a sibling temporary path with 0600 permissions,
+    /// then atomically replaces `outputPath` only after `age-keygen` succeeds (moving any
+    /// replaced key file to the Trash when supported).
     static func generateKeypair(
         keygenPath: String,
         outputPath: String,
         algorithm: KeyAlgorithm = .postQuantumHybrid,
         allowOverwrite: Bool
     ) async throws -> String {
+        let exec = try requireAbsolutePath(keygenPath, label: "age-keygen binary path")
+        let resolvedOutput = try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
         let fm = FileManager.default
-        if fm.fileExists(atPath: outputPath) {
-            if !allowOverwrite {
-                throw AgeError.outputAlreadyExists(outputPath)
+
+        // Do not pre-create tempPath because `age-keygen -o` refuses existing files.
+        let tempPath = makeSiblingTempPath(for: resolvedOutput)
+        var promoted = false
+        defer {
+            if !promoted {
+                unlink(tempPath)
             }
-            try fm.removeItem(atPath: outputPath)
         }
 
         let result: ProcessOutput
         switch algorithm {
         case .postQuantumHybrid:
-            result = try await runProcess(executable: keygenPath, arguments: ["-pq", "-o", outputPath])
+            result = try await runProcess(executable: exec, arguments: ["-pq", "-o", tempPath])
         case .classicX25519:
-            let attempt = try await runProcess(executable: keygenPath, arguments: ["-pq=false", "-o", outputPath])
-            if attempt.exitCode != 0 && !fm.fileExists(atPath: outputPath) {
+            let attempt = try await runProcess(executable: exec, arguments: ["-pq=false", "-o", tempPath])
+            if attempt.exitCode != 0 && !fm.fileExists(atPath: tempPath) {
                 // Fallback for pre-v1.4 binaries where classic X25519 had no -pq flag.
-                result = try await runProcess(executable: keygenPath, arguments: ["-o", outputPath])
+                result = try await runProcess(executable: exec, arguments: ["-o", tempPath])
             } else {
                 result = attempt
             }
@@ -381,17 +458,32 @@ enum AgeRunner {
             throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
         }
 
-        // Defense-in-depth: ensure strict owner-only read/write permissions.
-        chmod(outputPath, S_IRUSR | S_IWUSR)
+        guard chmod(tempPath, S_IRUSR | S_IWUSR) == 0 else {
+            let err = String(cString: strerror(errno))
+            throw AgeError.executionFailed("Failed to set 0600 permissions on generated key: \(err)")
+        }
 
-        return try await publicKey(keygenPath: keygenPath, identityPath: outputPath)
+        // Verify and derive public key from the new key file BEFORE touching any existing key at resolvedOutput.
+        let pub = try await publicKey(keygenPath: exec, identityPath: tempPath)
+
+        try publishStagedFile(
+            tempPath: tempPath,
+            destinationPath: resolvedOutput,
+            allowOverwrite: allowOverwrite,
+            trashReplacedItem: true
+        )
+        promoted = true
+
+        return pub
     }
 
     static func publicKey(keygenPath: String, identityPath: String) async throws -> String {
-        guard FileManager.default.isReadableFile(atPath: identityPath) else {
-            throw AgeError.invalidInput("Key file is not readable: \(identityPath)")
+        let exec = try requireAbsolutePath(keygenPath, label: "age-keygen binary path")
+        let resolvedIdentity = try requireAbsolutePath(identityPath, label: "Key file path")
+        guard FileManager.default.isReadableFile(atPath: resolvedIdentity) else {
+            throw AgeError.invalidInput("Key file is not readable: \(resolvedIdentity)")
         }
-        let result = try await runProcess(executable: keygenPath, arguments: ["-y", identityPath])
+        let result = try await runProcess(executable: exec, arguments: ["-y", "--", resolvedIdentity])
         if result.exitCode != 0 {
             throw AgeError.executionFailed(cleanErrorMessage(result.stderr.isEmpty ? result.stdout : result.stderr))
         }
@@ -407,7 +499,6 @@ enum AgeRunner {
         let stanza_types: [String]?
     }
 
-    /// Describes the cryptographic algorithms planned for an upcoming encryption operation.
     static func describePlannedEncryption(
         isPassphrase: Bool,
         recipients: [String],
@@ -445,7 +536,6 @@ enum AgeRunner {
         }
 
         if !hasPQ && !hasLegacy {
-            // Default empty state before user selects/enters a key: reflect Post-Quantum default.
             return EncryptionCipherReport(
                 badgeTitle: "Post-Quantum Default",
                 quantumSafety: .postQuantum,
@@ -484,71 +574,26 @@ enum AgeRunner {
         }
     }
 
-    /// Inspects an encrypted `.age` file on disk using `age-inspect --json` (or header fallback)
-    /// without decrypting it, returning the verified cryptographic algorithms used.
     static func inspectEncryptedFile(
         atPath path: String,
         inspectBinary: String?
     ) async -> EncryptionCipherReport? {
-        guard FileManager.default.isReadableFile(atPath: path) else { return nil }
-
-        if let inspectBinary,
-           let out = try? await runProcess(executable: inspectBinary, arguments: ["--json", path]),
-           out.exitCode == 0,
-           let data = out.stdout.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(AgeInspectJSON.self, from: data) {
-            return formatInspectionReport(
-                stanzas: decoded.stanza_types ?? [],
-                pqFlag: decoded.postquantum ?? "unknown",
-                armored: decoded.armor ?? false
-            )
+        guard let resolvedPath = try? requireAbsolutePath(path, label: "Encrypted file path"),
+              FileManager.default.isReadableFile(atPath: resolvedPath),
+              let inspectBinary,
+              BinaryPaths.isExecutableRegularFile(atPath: inspectBinary),
+              let out = try? await runProcess(executable: inspectBinary, arguments: ["--json", "--", resolvedPath]),
+              out.exitCode == 0,
+              let data = out.stdout.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(AgeInspectJSON.self, from: data) else {
+            return nil
         }
 
-        return parseAgeHeaderFallback(atPath: path)
-    }
-
-    private static func parseAgeHeaderFallback(atPath path: String) -> EncryptionCipherReport? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? handle.close() }
-        guard let prefix = try? handle.read(upToCount: 16_384), !prefix.isEmpty else { return nil }
-
-        var armored = false
-        var headerText: String?
-
-        if let ascii = String(data: prefix, encoding: .utf8),
-           ascii.hasPrefix("-----BEGIN AGE ENCRYPTED FILE-----") {
-            armored = true
-            let b64Lines = ascii
-                .components(separatedBy: .newlines)
-                .dropFirst()
-                .prefix { !$0.hasPrefix("-----END") }
-                .joined()
-            if let decoded = Data(base64Encoded: b64Lines, options: .ignoreUnknownCharacters) {
-                headerText = String(decoding: decoded.prefix(4096), as: UTF8.self)
-            }
-        } else {
-            headerText = String(decoding: prefix.prefix(4096), as: UTF8.self)
-        }
-
-        guard let headerText, headerText.contains("age-encryption.org/v1") else { return nil }
-
-        var stanzas: [String] = []
-        for line in headerText.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("---") { break }
-            if trimmed.hasPrefix("-> ") {
-                let parts = trimmed.components(separatedBy: " ")
-                if parts.count >= 2 {
-                    stanzas.append(parts[1])
-                }
-            }
-        }
-
-        guard !stanzas.isEmpty else { return nil }
-        let allPQ = stanzas.allSatisfy { $0 == "mlkem768x25519" || $0 == "scrypt" }
-        let hasKnownNonPQ = stanzas.contains { $0 == "X25519" || $0.hasPrefix("ssh-") }
-        let pqFlag = allPQ ? "yes" : (hasKnownNonPQ ? "no" : "unknown")
-        return formatInspectionReport(stanzas: stanzas, pqFlag: pqFlag, armored: armored)
+        return formatInspectionReport(
+            stanzas: decoded.stanza_types ?? [],
+            pqFlag: decoded.postquantum ?? "unknown",
+            armored: decoded.armor ?? false
+        )
     }
 
     private static func formatInspectionReport(
@@ -574,7 +619,7 @@ enum AgeRunner {
         let badge: String
         if pqFlag == "yes" {
             safety = .postQuantum
-            badge = uniqueStanzas == ["scrypt"] ? "Quantum-Safe Symmetric" : "Post-Quantum Verified"
+            badge = uniqueStanzas == ["scrypt"] ? "Quantum-Safe Symmetric" : "Post-Quantum Header"
         } else if pqFlag == "no" {
             safety = .legacyNonPQ
             badge = "Legacy (Non-PQ)"
@@ -608,11 +653,12 @@ enum AgeRunner {
         brewPath: String,
         refreshTapFirst: Bool
     ) async throws -> HomebrewUpdateStatus {
+        let exec = try requireAbsolutePath(brewPath, label: "brew binary path")
         let brewEnv = homebrewEnvironment(autoUpdate: false)
 
         if refreshTapFirst {
             let upd = try await runProcess(
-                executable: brewPath,
+                executable: exec,
                 arguments: ["update", "--quiet"],
                 environment: brewEnv
             )
@@ -623,7 +669,7 @@ enum AgeRunner {
         }
 
         let res = try await runProcess(
-            executable: brewPath,
+            executable: exec,
             arguments: ["outdated", "--json=v2", "age"],
             environment: brewEnv
         )
@@ -646,9 +692,10 @@ enum AgeRunner {
     }
 
     static func upgradeHomebrewAge(brewPath: String) async throws {
+        let exec = try requireAbsolutePath(brewPath, label: "brew binary path")
         let brewEnv = homebrewEnvironment(autoUpdate: false)
         let res = try await runProcess(
-            executable: brewPath,
+            executable: exec,
             arguments: ["upgrade", "age"],
             environment: brewEnv
         )
@@ -670,34 +717,144 @@ enum AgeRunner {
         return env
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Path Validation & Atomic File Promotion
+
+    static func standardizeAbsolutePath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return nil }
+        return (trimmed as NSString).standardizingPath
+    }
+
+    private static func requireAbsolutePath(_ rawPath: String, label: String) throws -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AgeError.invalidInput("\(label) cannot be empty.")
+        }
+        guard trimmed.hasPrefix("/") else {
+            throw AgeError.invalidInput("\(label) must be an absolute path starting with '/'.")
+        }
+        return (trimmed as NSString).standardizingPath
+    }
+
+    private static func validateReadableInputPath(_ inputPath: String) throws -> String {
+        let resolvedInput = try requireAbsolutePath(inputPath, label: "Input file path")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolvedInput, isDirectory: &isDir),
+              !isDir.boolValue,
+              FileManager.default.isReadableFile(atPath: resolvedInput) else {
+            throw AgeError.invalidInput("Input file does not exist or is not a readable regular file.")
+        }
+        return resolvedInput
+    }
 
     private static func validateFilePaths(
         inputPath: String,
         outputPath: String,
         allowOverwrite: Bool
-    ) throws {
-        let fm = FileManager.default
-        guard !inputPath.isEmpty, fm.isReadableFile(atPath: inputPath) else {
-            throw AgeError.invalidInput("Input file does not exist or is not readable.")
-        }
-        try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
-        let resolvedInput = (inputPath as NSString).standardizingPath
-        let resolvedOutput = (outputPath as NSString).standardizingPath
+    ) throws -> (input: String, output: String) {
+        let resolvedInput = try validateReadableInputPath(inputPath)
+        let resolvedOutput = try validateOutputPath(outputPath, allowOverwrite: allowOverwrite)
         guard resolvedInput != resolvedOutput else {
             throw AgeError.invalidInput("Output path cannot be the same as the input path.")
         }
+        return (resolvedInput, resolvedOutput)
     }
 
-    private static func validateOutputPath(_ outputPath: String, allowOverwrite: Bool) throws {
-        guard !outputPath.isEmpty else {
-            throw AgeError.invalidInput("Output file path cannot be empty.")
+    private static func validateOutputPath(_ outputPath: String, allowOverwrite: Bool) throws -> String {
+        let resolvedOutput = try requireAbsolutePath(outputPath, label: "Output file path")
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: resolvedOutput, isDirectory: &isDir) {
+            if isDir.boolValue {
+                throw AgeError.invalidInput("Output path points to a directory, not a file: \(resolvedOutput)")
+            }
+            if !allowOverwrite {
+                throw AgeError.outputAlreadyExists(resolvedOutput)
+            }
         }
-        let resolvedOutput = (outputPath as NSString).standardizingPath
-        if FileManager.default.fileExists(atPath: resolvedOutput) && !allowOverwrite {
-            throw AgeError.outputAlreadyExists(resolvedOutput)
+        return resolvedOutput
+    }
+
+    private static func makeSiblingTempPath(for destinationPath: String) -> String {
+        let dir = (destinationPath as NSString).deletingLastPathComponent
+        let base = (destinationPath as NSString).lastPathComponent
+        return (dir as NSString).appendingPathComponent(".\(base).age-tmp-\(UUID().uuidString)")
+    }
+
+    /// Atomically publishes a staged sibling file to `destinationPath`.
+    /// When `allowOverwrite` is false, enforces no-overwrite atomically at publication time via `RENAME_EXCL`.
+    private static func publishStagedFile(
+        tempPath: String,
+        destinationPath: String,
+        allowOverwrite: Bool,
+        trashReplacedItem: Bool
+    ) throws {
+        if !allowOverwrite {
+            if renamex_np(tempPath, destinationPath, UInt32(RENAME_EXCL)) != 0 {
+                if errno == EEXIST {
+                    throw AgeError.outputAlreadyExists(destinationPath)
+                }
+                let err = String(cString: strerror(errno))
+                throw AgeError.executionFailed("Failed to publish output file: \(err)")
+            }
+            return
+        }
+
+        if trashReplacedItem && FileManager.default.fileExists(atPath: destinationPath) {
+            try? FileManager.default.trashItem(at: URL(fileURLWithPath: destinationPath), resultingItemURL: nil)
+        }
+
+        guard rename(tempPath, destinationPath) == 0 else {
+            let err = String(cString: strerror(errno))
+            throw AgeError.executionFailed("Failed to publish output file: \(err)")
         }
     }
+
+    /// Pre-creates a sibling temporary file on the destination volume (`0600` when `ownerOnly` is true),
+    /// runs `operation(tempPath)`, and atomically promotes it on success—or unlinks it on any failure.
+    private static func withAtomicOutputFile(
+        destinationPath: String,
+        ownerOnly: Bool,
+        allowOverwrite: Bool,
+        operation: (String) async throws -> Void
+    ) async throws {
+        let tempPath = makeSiblingTempPath(for: destinationPath)
+        let createMode: mode_t = ownerOnly
+            ? (S_IRUSR | S_IWUSR)
+            : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+
+        let fd = open(tempPath, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, createMode)
+        guard fd >= 0 else {
+            let err = String(cString: strerror(errno))
+            throw AgeError.executionFailed("Could not create temporary output file in destination folder: \(err)")
+        }
+        close(fd)
+
+        var promoted = false
+        defer {
+            if !promoted {
+                unlink(tempPath)
+            }
+        }
+
+        try await operation(tempPath)
+
+        if ownerOnly {
+            guard chmod(tempPath, S_IRUSR | S_IWUSR) == 0 else {
+                let err = String(cString: strerror(errno))
+                throw AgeError.executionFailed("Failed to enforce 0600 permissions on decrypted file: \(err)")
+            }
+        }
+
+        try publishStagedFile(
+            tempPath: tempPath,
+            destinationPath: destinationPath,
+            allowOverwrite: allowOverwrite,
+            trashReplacedItem: false
+        )
+        promoted = true
+    }
+
+    // MARK: - Deadlock-Free & EPIPE-Safe Subprocess Execution
 
     private struct ProcessOutput: Sendable {
         let exitCode: Int32
@@ -705,53 +862,123 @@ enum AgeRunner {
         let stderr: String
     }
 
+    private final class LockedDataBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        func append(_ chunk: Data, cap: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            let remaining = cap - data.count
+            if remaining > 0 {
+                data.append(chunk.prefix(remaining))
+            }
+        }
+
+        func takeData() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            let out = data
+            data = Data()
+            return out
+        }
+    }
+
     private static func runProcess(
         executable: String,
         arguments: [String],
         stdinData: Data? = nil,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        maxCaptureBytes: Int = 4 * 1024 * 1024
     ) async throws -> ProcessOutput {
         try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-            if let environment {
-                process.environment = environment
-            }
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-
-            var inPipe: Pipe?
-            if stdinData != nil {
-                let pipe = Pipe()
-                process.standardInput = pipe
-                inPipe = pipe
-            } else {
-                process.standardInput = FileHandle.nullDevice
-            }
-
-            try process.run()
-
-            if var data = stdinData, let writeHandle = inPipe?.fileHandleForWriting {
-                writeHandle.write(data)
-                try? writeHandle.close()
-                zeroData(&data)
-            }
-
-            process.waitUntilExit()
-
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-
-            return ProcessOutput(
-                exitCode: process.terminationStatus,
-                stdout: String(data: outData, encoding: .utf8) ?? "",
-                stderr: String(data: errData, encoding: .utf8) ?? ""
+            try runProcessSync(
+                executable: executable,
+                arguments: arguments,
+                stdinData: stdinData,
+                environment: environment,
+                maxCaptureBytes: maxCaptureBytes
             )
         }.value
+    }
+
+    private static func runProcessSync(
+        executable: String,
+        arguments: [String],
+        stdinData: Data?,
+        environment: [String: String]?,
+        maxCaptureBytes: Int
+    ) throws -> ProcessOutput {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let environment {
+            process.environment = environment
+        }
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        var inPipe: Pipe?
+        if stdinData != nil {
+            let pipe = Pipe()
+            process.standardInput = pipe
+            inPipe = pipe
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
+
+        try process.run()
+
+        let group = DispatchGroup()
+        let errBox = LockedDataBox()
+
+        if let initialStdin = stdinData, let writeHandle = inPipe?.fileHandleForWriting {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                var localCopy = initialStdin
+                defer {
+                    try? writeHandle.close()
+                    zeroData(&localCopy)
+                    group.leave()
+                }
+                try? writeHandle.write(contentsOf: localCopy)
+            }
+        }
+
+        let errHandle = errPipe.fileHandleForReading
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            while true {
+                let chunk = errHandle.availableData
+                if chunk.isEmpty { break }
+                errBox.append(chunk, cap: 256 * 1024)
+            }
+        }
+
+        var outData = Data()
+        let outHandle = outPipe.fileHandleForReading
+        while true {
+            let chunk = outHandle.availableData
+            if chunk.isEmpty { break }
+            let remaining = maxCaptureBytes - outData.count
+            if remaining > 0 {
+                outData.append(chunk.prefix(remaining))
+            }
+        }
+
+        group.wait()
+        process.waitUntilExit()
+
+        let errData = errBox.takeData()
+        return ProcessOutput(
+            exitCode: process.terminationStatus,
+            stdout: String(data: outData, encoding: .utf8) ?? "",
+            stderr: String(data: errData, encoding: .utf8) ?? ""
+        )
     }
 
     private static func runProcessRawStdout(
@@ -760,48 +987,75 @@ enum AgeRunner {
         maxBytes: Int
     ) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-            process.standardInput = FileHandle.nullDevice
-
-            try process.run()
-
-            var stdoutData = Data()
-            let outHandle = outPipe.fileHandleForReading
-            while true {
-                let chunk = outHandle.availableData
-                if chunk.isEmpty { break }
-                if stdoutData.count + chunk.count > maxBytes {
-                    process.terminate()
-                    zeroData(&stdoutData)
-                    throw AgeError.invalidInput("Decrypted content exceeds the \(maxBytes / (1024 * 1024)) MB in-memory limit. Use 'Save to File' instead.")
-                }
-                stdoutData.append(chunk)
-            }
-
-            process.waitUntilExit()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-
-            if process.terminationStatus != 0 {
-                zeroData(&stdoutData)
-                let errMsg = String(data: errData, encoding: .utf8) ?? ""
-                throw AgeError.executionFailed(cleanErrorMessage(errMsg))
-            }
-            return stdoutData
+            try runProcessRawStdoutSync(executable: executable, arguments: arguments, maxBytes: maxBytes)
         }.value
     }
+
+    private static func runProcessRawStdoutSync(
+        executable: String,
+        arguments: [String],
+        maxBytes: Int
+    ) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        process.standardInput = FileHandle.nullDevice
+
+        try process.run()
+
+        let group = DispatchGroup()
+        let errBox = LockedDataBox()
+        let errHandle = errPipe.fileHandleForReading
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            while true {
+                let chunk = errHandle.availableData
+                if chunk.isEmpty { break }
+                errBox.append(chunk, cap: 256 * 1024)
+            }
+        }
+
+        var stdoutData = Data()
+        let outHandle = outPipe.fileHandleForReading
+        while true {
+            let chunk = outHandle.availableData
+            if chunk.isEmpty { break }
+            if stdoutData.count + chunk.count > maxBytes {
+                process.terminate()
+                group.wait()
+                process.waitUntilExit()
+                zeroData(&stdoutData)
+                throw AgeError.invalidInput("Decrypted content exceeds the \(maxBytes / (1024 * 1024)) MB in-memory limit. Use 'Save to File' instead.")
+            }
+            stdoutData.append(chunk)
+        }
+
+        group.wait()
+        process.waitUntilExit()
+        let errData = errBox.takeData()
+
+        if process.terminationStatus != 0 {
+            zeroData(&stdoutData)
+            let errMsg = String(data: errData, encoding: .utf8) ?? ""
+            throw AgeError.executionFailed(cleanErrorMessage(errMsg))
+        }
+        return stdoutData
+    }
+
+    // MARK: - PTY Passphrase Runner
 
     @discardableResult
     private static func runPTYPassphrase(
         executable: String,
         arguments: [String],
         passphrase: String,
+        expectsConfirmPrompt: Bool,
         stdinData: Data? = nil,
         captureStdout: Bool = false,
         maxStdoutBytes: Int = 10 * 1024 * 1024
@@ -846,6 +1100,7 @@ enum AgeRunner {
             var masterOpen = true
             var stdinOpen = hasStdin && stdinFD >= 0
             var stdoutOpen = captureStdout && stdoutFD >= 0
+            var childReaped = false
             var stdinPayload = stdinData ?? Data()
             var stdinOffset = 0
 
@@ -861,6 +1116,9 @@ enum AgeRunner {
                 if stdinOpen { close(stdinFD) }
                 if stdoutOpen { close(stdoutFD) }
                 zeroData(&stdinPayload)
+                if !childReaped && pid > 0 {
+                    terminateAndReapChild(pid)
+                }
             }
 
             var accumulated = ""
@@ -881,8 +1139,13 @@ enum AgeRunner {
                     pfds.append(pollfd(fd: stdoutFD, events: Int16(POLLIN), revents: 0))
                 }
 
+                // Apply the 30s timeout only while waiting on passphrase prompts (or streaming stdin).
+                // Once prompts are answered, wait indefinitely (-1) so multi-GB file jobs never time out.
+                let promptsAnswered = expectsConfirmPrompt ? (sentInitial && sentConfirm) : sentInitial
+                let pollTimeoutMs: Int32 = (promptsAnswered && !stdinOpen) ? -1 : 30_000
+
                 let pollRes = pfds.withUnsafeMutableBufferPointer { buf in
-                    poll(buf.baseAddress, nfds_t(buf.count), 30_000)
+                    poll(buf.baseAddress, nfds_t(buf.count), pollTimeoutMs)
                 }
 
                 if pollRes < 0 {
@@ -890,9 +1153,10 @@ enum AgeRunner {
                     break
                 }
                 if pollRes == 0 {
-                    kill(pid, SIGTERM)
                     zeroData(&stdoutData)
-                    throw AgeError.executionFailed("Timed out waiting for age.")
+                    terminateAndReapChild(pid)
+                    childReaped = true
+                    throw AgeError.executionFailed("Timed out waiting for age passphrase prompt.")
                 }
 
                 for pfd in pfds {
@@ -932,6 +1196,7 @@ enum AgeRunner {
                                 if written > 0 {
                                     stdinOffset += written
                                 } else if written < 0 && errno != EAGAIN && errno != EINTR {
+                                    // EPIPE or closed reader: stop writing stdin cleanly and let stderr report why age exited.
                                     close(stdinFD)
                                     stdinOpen = false
                                 }
@@ -949,8 +1214,9 @@ enum AgeRunner {
                             let bytesRead = read(stdoutFD, &buffer, buffer.count)
                             if bytesRead > 0 {
                                 if stdoutData.count + bytesRead > maxStdoutBytes {
-                                    kill(pid, SIGTERM)
                                     zeroData(&stdoutData)
+                                    terminateAndReapChild(pid)
+                                    childReaped = true
                                     throw AgeError.invalidInput("Decrypted content exceeds the \(maxStdoutBytes / (1024 * 1024)) MB in-memory limit. Use 'Save to File' instead.")
                                 }
                                 stdoutData.append(buffer, count: bytesRead)
@@ -971,6 +1237,7 @@ enum AgeRunner {
 
             var status: Int32 = 0
             while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            childReaped = true
 
             let exitedNormally = (status & 0x7f) == 0
             let exitCode = exitedNormally ? ((status >> 8) & 0xff) : -1
@@ -985,6 +1252,23 @@ enum AgeRunner {
         }.value
     }
 
+    private static func terminateAndReapChild(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        _ = kill(pid, SIGTERM)
+        var status: Int32 = 0
+        for _ in 0..<25 {
+            let r = waitpid(pid, &status, WNOHANG)
+            if r == pid || (r < 0 && errno == ECHILD) {
+                return
+            }
+            usleep(10_000)
+        }
+        _ = kill(pid, SIGKILL)
+        while waitpid(pid, &status, 0) < 0 {
+            if errno != EINTR { break }
+        }
+    }
+
     private static func zeroData(_ data: inout Data) {
         guard !data.isEmpty else { return }
         data.withUnsafeMutableBytes { raw in
@@ -996,9 +1280,12 @@ enum AgeRunner {
     }
 
     private static func writeSecretLine(_ secret: String, to fd: Int32) throws {
-        var bytes = Array((secret + "\n").utf8)
+        // Build [UInt8] directly from UTF-8 view without allocating an intermediate `secret + "\n"` String.
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(secret.utf8.count + 1)
+        bytes.append(contentsOf: secret.utf8)
+        bytes.append(0x0A)
         defer {
-            // Zero out the temporary secret buffer before releasing.
             bytes.withUnsafeMutableBytes { raw in
                 if let base = raw.baseAddress {
                     memset_s(base, raw.count, 0, raw.count)

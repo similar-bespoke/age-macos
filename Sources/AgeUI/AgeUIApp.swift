@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -6,6 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var mainVC: MainViewController?
 
     static func main() {
+        // Ignore SIGPIPE process-wide so writing to a pipe whose child exited early
+        // returns EPIPE instead of terminating the app (AGEMAC-004).
+        signal(SIGPIPE, SIG_IGN)
+
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

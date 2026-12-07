@@ -5,29 +5,31 @@
 ## Design Principles
 
 1. **Zero Custom Cryptography**
-   All encryption, decryption, keypair generation, and file header inspection are delegated directly to the official `age`, `age-keygen`, and `age-inspect` CLI binaries installed on your system.
+   All encryption, decryption, keypair generation, and header inspection are delegated directly to the official `age`, `age-keygen`, and `age-inspect` CLI binaries installed on your system. The built-in 24-word BIP-39 generator uses macOS `SecRandomCopyBytes` (256-bit OS CSPRNG) and Apple `CryptoKit.SHA256` against the canonical 2,048-word English wordlist.
 
-2. **Zero Third-Party Dependencies**
-   The app compiles directly from 4 Swift files and 1 small C PTY helper using Apple Command Line Tools (`clang` + `swiftc`). It links solely against Apple system frameworks (`AppKit`, `Foundation`, `CoreFoundation`, `libSystem`)—no SwiftPM third-party packages, no Electron/WebView, and no embedded HTTP clients.
+2. **Zero Third-Party Dependencies & Hardened Runtime**
+   The app compiles directly from 5 Swift files and 1 small C PTY helper using Apple Command Line Tools (`clang` + `swiftc`). It links solely against Apple system frameworks (`AppKit`, `Foundation`, `CoreFoundation`, `CryptoKit`, `Security`, `libSystem`) and is signed with the macOS Hardened Runtime (`--options runtime`).
 
-3. **No Shell Invocation**
-   Child processes are spawned directly via `execv` / `Foundation.Process` with explicit argument arrays (`shell=false`), preventing command injection from untrusted filenames.
+3. **No Shell Invocation & Argument Isolation**
+   Child processes are spawned directly via `execv` / `Foundation.Process` with explicit argument arrays (`shell=false`), require absolute paths, and insert `"--"` end-of-options markers before positional paths to prevent flag/argument injection.
 
 4. **Isolated Pseudo-Terminal (PTY) for Passphrases**
-   `age` intentionally reads passphrases from `/dev/tty` rather than CLI arguments or `stdin`. `age-macos` allocates an isolated PTY (`openpty` + `setsid` + `TIOCSCTTY`) with `ECHO` disabled to deliver passphrases directly to `age` without exposing them in `ps` process listings or environment variables. Temporary passphrase buffers are scrubbed with `memset_s`.
+   `age` intentionally reads passphrases from `/dev/tty` rather than CLI arguments or `stdin`. `age-macos` allocates an isolated PTY (`openpty` + `setsid` + `TIOCSCTTY`) with `FD_CLOEXEC` on all descriptors, fails closed if `ECHO` cannot be disabled via `tcsetattr`, and closes stray file descriptors above `STDERR_FILENO` before `execv`. Passphrases never appear in `argv` or process environments.
 
-5. **Zero-Disk Plaintext Modes**
-   - **Direct Text Encryption**: Streams UTF-8 plaintext from RAM to `age` over a non-blocking `stdin` pipe so you never need to create an unencrypted temporary file on disk first.
-   - **RAM Viewer Decryption**: Streams decrypted text from `age`'s `stdout` pipe directly into a read-only in-memory buffer (`allowsUndo = false`, spellcheck/grammar/text-replacement disabled, `window.isRestorable = false`). The buffer auto-wipes after **60 seconds**, on tab switch, or on application termination.
+5. **Atomic `0600` File Publication & No-Overwrite Guarantees**
+   - **Key Generation**: New keys are generated to a sibling temporary file with `0600` permissions and validated before replacing any existing key (moving replaced keys to the macOS Trash when supported). A failed generation never deletes an existing key.
+   - **Decrypt to File**: Output is staged in a sibling `0600` temporary file (`open(..., O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)`), unlinked on any chunk authentication error or failure, and published atomically via `renamex_np(..., RENAME_EXCL)` unless the user explicitly approved replacing that exact path.
 
-6. **Key Hygiene**
-   Generated private key files are written directly to disk by `age-keygen -o` and enforced to `0600` (`chmod S_IRUSR | S_IWUSR`). Secret keys are never displayed in the UI or copied to the pasteboard.
+6. **Zero-Disk Plaintext Modes & Memory Scrubbing Scope**
+   - **Direct Text Encryption**: Streams UTF-8 plaintext from memory over a `stdin` pipe without creating temporary plaintext files on disk. All automatic macOS text substitutions (smart quotes, smart dashes, spellcheck, text completion, inline predictions) are disabled so typed secrets are never silently altered.
+   - **RAM Preview Decryption**: Streams decrypted text from `age`'s `stdout` pipe into a read-only view (`allowsUndo = false`, `window.isRestorable = false`). The **60-second timer**, **Clear Preview**, tab switching, **Wipe RAM Buffers** (`Shift + Cmd + K`), and app quit clear the UI preview and invalidate any pending decrypt result.
+   - **Memory Scrubbing Limits**: `memset_s` explicitly scrubs temporary mutable byte buffers (`[UInt8]` passphrase lines, raw `Data` stdout/stdin buffers, and 32-byte BIP-39 entropy arrays). However, immutable Swift `String` values and AppKit `NSTextField`/`NSTextView` backing allocations cannot be guaranteed zeroed in place until reclaimed by the OS allocator.
 
 ## Host Recommendations & Scope Limitations
 
-- **Enable macOS FileVault**: Ensure full-disk encryption (FileVault) is enabled on macOS so virtual memory swap pages are always encrypted at rest.
-- **Compromised Host OS**: Like any user-space desktop application, `age-macos` cannot defend against a compromised kernel, root-level memory inspection, or hardware/OS keyloggers.
-- **Clipboard Caution**: Copying public keys uses `NSPasteboard`. Avoid copying sensitive decrypted secrets into third-party clipboard history managers.
+- **Enable macOS FileVault**: Enable full-disk encryption (FileVault) so macOS virtual memory swap pages are encrypted at rest.
+- **Same-User Binary Search Paths**: By default `age-macos` searches `/opt/homebrew/bin`, `/usr/local/bin`, and `/usr/bin` (`BinaryPaths.searchDirs`). In standard Homebrew installs, `/opt/homebrew/bin` and `/usr/local/bin` are writable by your user account; hover the sidebar version indicator to inspect the resolved binary path. Like any user-space macOS app, `age-macos` assumes the host OS and your user account are not already compromised by same-user malware.
+- **System Clipboard**: Clicking **Copy to Clipboard** on a generated 24-word BIP-39 passphrase exports that passphrase to the general macOS pasteboard (`NSPasteboard.general`), which is readable by other apps and clipboard history managers.
 
 ## Reporting Vulnerabilities
 

@@ -5,30 +5,27 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag (e.g. v1.0.0) when triggered manually"
-        required: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-macos:
-    name: Build & Publish Universal macOS Release
+  build:
+    name: Build, Verify & Attest Universal macOS Bundle
     runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build Universal (arm64 + x86_64) AgeUI.app
         run: ./build.sh --universal
 
-      - name: Verify architectures & linkage
-        run: |
-          BIN="AgeUI.app/Contents/MacOS/AgeUI"
-          lipo -info "$BIN"
-          otool -L "$BIN"
+      - name: Verify architectures, system-only linkage, and Hardened Runtime signature
+        run: ./scripts/verify_bundle.sh --require-universal AgeUI.app
 
       - name: Package zip & generate SHA-256 checksum
         run: |
@@ -36,19 +33,37 @@ jobs:
           shasum -a 256 AgeUI-macos-universal.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: AgeUI-macos-universal.zip
+
+      - name: Upload verified release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AgeUI-macos-universal
           path: |
             AgeUI-macos-universal.zip
             SHA256SUMS.txt
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          generate_release_notes: true
-          files: |
-            AgeUI-macos-universal.zip
-            SHA256SUMS.txt
+          name: AgeUI-macos-universal
+
+      - name: Publish GitHub Release via first-party gh CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            AgeUI-macos-universal.zip \
+            SHA256SUMS.txt \
+            --generate-notes

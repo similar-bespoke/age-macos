@@ -1,6 +1,6 @@
 import AppKit
 
-final class MainViewController: NSViewController, NSTextViewDelegate {
+final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate {
     private var binaries = BinaryPaths.discover()
     private var pendingOutdatedStatus: HomebrewUpdateStatus?
     private var isBusy = false {
@@ -50,7 +50,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         self?.showSuccess("Plaintext buffer cleared from memory.")
     }
     private let encOutputField = NSTextField()
-    private var encOutputConfirmedBySavePanel = false
+    private var encConfirmedOverwritePath: String?
     private let encArmorToggle = NordicPillToggle(items: ["Binary (.age)", "ASCII Armor (-a PEM)"])
 
     // Index 0 = Post-Quantum Key (Default), Index 1 = Passphrase (scrypt)
@@ -72,7 +72,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     private let encMnemonicBox = NSStackView()
     private let encMnemonicTimerPill = NordicSurfaceView(fillColor: NordicTheme.amberBg, cornerRadius: 10)
     private let encMnemonicTimerLabel = NSTextField(labelWithString: "")
-    private lazy var encCopyMnemonicBtn = NordicButton(title: "Copy 24 Words", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
+    private lazy var encCopyMnemonicBtn = NordicButton(title: "Copy to Clipboard", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
         self?.copyActiveMnemonicPhrase()
     }
     private lazy var encHideMnemonicBtn = NordicButton(title: "Hide Phrase", symbolName: "eye.slash", style: .dangerSubtle) { [weak self] in
@@ -97,10 +97,13 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     ) { [weak self] in
         self?.chooseDecryptInput()
     }
-    private let decCipherBox = NordicCipherSummaryBox(sectionTitle: "DETECTED FILE CRYPTOGRAPHY (AGE-INSPECT)")
+    private let decCipherBox = NordicCipherSummaryBox(sectionTitle: "DETECTED HEADER METADATA (AGE-INSPECT)")
+    private var decryptInspectEpoch: UInt64 = 0
+    private var lastInspectedPath: String?
+    private var lastInspectedReport: EncryptionCipherReport?
     private let decOutputSection = NSStackView()
     private let decOutputField = NSTextField()
-    private var decOutputConfirmedBySavePanel = false
+    private var decConfirmedOverwritePath: String?
 
     // Index 0 = Identity Key File (PQ / X25519), Index 1 = Passphrase (scrypt)
     private let decMethodToggle = NordicPillToggle(items: ["Identity Key File (PQ / X25519)", "Passphrase (scrypt)"], selectedIndex: 0)
@@ -115,14 +118,15 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     private let decPreviewCard = NordicCard(borderColor: NordicTheme.activePreviewBorder, spacing: 8)
     private let decCountdownPill = NordicSurfaceView(fillColor: NordicTheme.amberBg, cornerRadius: 11)
     private let decCountdownLabel = NSTextField(labelWithString: "")
-    private lazy var decClearNowBtn = NordicButton(title: "Clear Now", symbolName: "trash", style: .dangerSubtle) { [weak self] in
+    private lazy var decClearNowBtn = NordicButton(title: "Clear Preview", symbolName: "trash", style: .dangerSubtle) { [weak self] in
         self?.clearDecryptedPreview()
-        self?.showSuccess("RAM buffer cleared.")
+        self?.showSuccess("Decrypted preview cleared.")
     }
     private let decPreviewScroll = NSTextView.scrollableTextView()
     private var decPreviewTextView: NSTextView { decPreviewScroll.documentView as! NSTextView }
     private var decClearTimer: Timer?
     private var decRemainingSeconds = 0
+    private var decryptPreviewEpoch: UInt64 = 0
 
     // MARK: - Keychain State & Controls (Post-Quantum Default)
     private let keyAlgorithmToggle = NordicPillToggle(
@@ -167,6 +171,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         encRecipientsTextView.delegate = self
+        encOutputField.delegate = self
+        decOutputField.delegate = self
+        encRecipientsFileField.delegate = self
         wireCallbacks()
         refreshPlannedEncryptCipherBox()
         selectPage(0)
@@ -176,6 +183,21 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         if (notification.object as? NSTextView) === encRecipientsTextView {
+            refreshPlannedEncryptCipherBox()
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === encOutputField {
+            if AgeRunner.standardizeAbsolutePath(field.stringValue) != encConfirmedOverwritePath {
+                encConfirmedOverwritePath = nil
+            }
+        } else if field === decOutputField {
+            if AgeRunner.standardizeAbsolutePath(field.stringValue) != decConfirmedOverwritePath {
+                decConfirmedOverwritePath = nil
+            }
+        } else if field === encRecipientsFileField {
             refreshPlannedEncryptCipherBox()
         }
     }
@@ -773,7 +795,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
                     let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
                     let ext = self.encArmorToggle.selectedIndex == 1 ? "secret.age.asc" : "secret.age"
                     self.encOutputField.stringValue = (desktop as NSString).appendingPathComponent(ext)
-                    self.encOutputConfirmedBySavePanel = false
+                    self.encConfirmedOverwritePath = nil
                 }
                 self.view.window?.makeFirstResponder(self.encPlaintextView)
             } else {
@@ -789,10 +811,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
             if !cur.isEmpty {
                 if armored && cur.hasSuffix(".age") {
                     self.encOutputField.stringValue = cur + ".asc"
-                    self.encOutputConfirmedBySavePanel = false
+                    self.encConfirmedOverwritePath = nil
                 } else if !armored && cur.hasSuffix(".age.asc") {
                     self.encOutputField.stringValue = String(cur.dropLast(4))
-                    self.encOutputConfirmedBySavePanel = false
+                    self.encConfirmedOverwritePath = nil
                 }
             }
             self.refreshPlannedEncryptCipherBox()
@@ -973,6 +995,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        if #available(macOS 14.0, *) {
+            textView.inlinePredictionType = .no
+        }
         textView.drawsBackground = true
         textView.backgroundColor = NordicTheme.wellBg
         textView.textColor = NordicTheme.inkPrimary
@@ -1007,7 +1037,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         encDropWell.pathField.stringValue = path
         let suffix = encArmorToggle.selectedIndex == 1 ? ".age.asc" : ".age"
         encOutputField.stringValue = path + suffix
-        encOutputConfirmedBySavePanel = false
+        encConfirmedOverwritePath = nil
         refreshPlannedEncryptCipherBox()
         clearStatus()
     }
@@ -1017,12 +1047,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         let suggested = encOutputField.stringValue.isEmpty ? defaultExt : (encOutputField.stringValue as NSString).lastPathComponent
         if let url = saveFilePanel(title: "Save Encrypted File", defaultName: suggested) {
             encOutputField.stringValue = url.path
-            encOutputConfirmedBySavePanel = true
+            encConfirmedOverwritePath = AgeRunner.standardizeAbsolutePath(url.path)
         }
     }
 
     @objc private func encryptOutputEdited() {
-        encOutputConfirmedBySavePanel = false
+        if AgeRunner.standardizeAbsolutePath(encOutputField.stringValue) != encConfirmedOverwritePath {
+            encConfirmedOverwritePath = nil
+        }
     }
 
     @objc private func recipientsFileEdited() {
@@ -1126,7 +1158,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         guard !encMnemonicRawPhrase.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(encMnemonicRawPhrase, forType: .string)
-        showSuccess("24-word BIP-39 passphrase copied to clipboard.")
+        showSuccess("Exported 24-word passphrase to the macOS system clipboard. Clear clipboard history if using a clipboard manager.")
     }
 
     func clearGeneratedMnemonicDisplay(clearFieldsToo: Bool) {
@@ -1149,8 +1181,17 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         encPlaintextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
     }
 
+    private func isOverwriteApproved(for outputPath: String, confirmedPath: String?) -> Bool {
+        guard let confirmedPath,
+              let resolved = AgeRunner.standardizeAbsolutePath(outputPath) else {
+            return false
+        }
+        return resolved == confirmedPath
+    }
+
     private func encryptTapped() {
-        runEncrypt(allowOverwrite: encOutputConfirmedBySavePanel)
+        let approved = isOverwriteApproved(for: encOutputField.stringValue, confirmedPath: encConfirmedOverwritePath)
+        runEncrypt(allowOverwrite: approved)
     }
 
     private func runEncrypt(allowOverwrite: Bool) {
@@ -1229,18 +1270,19 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
                     }
                 }
 
-                // Verify the written .age file with `age-inspect` and report exact algorithms used!
-                if let verified = await AgeRunner.inspectEncryptedFile(atPath: outputPath, inspectBinary: binaries.ageInspect) {
-                    encCipherBox.update(sectionTitle: "VERIFIED OUTPUT CRYPTOGRAPHY (AGE-INSPECT)", report: verified)
-                    showSuccess("Encrypted (\(verified.badgeTitle): \(verified.stanzaTypes.joined(separator: ", ")) + ChaCha20-Poly1305) → \(outputPath)")
+                // Inspect the written .age file with `age-inspect` and display detected header metadata.
+                if let detected = await AgeRunner.inspectEncryptedFile(atPath: outputPath, inspectBinary: binaries.ageInspect) {
+                    encCipherBox.update(sectionTitle: "DETECTED HEADER METADATA (AGE-INSPECT)", report: detected)
+                    showSuccess("Encrypted (\(detected.badgeTitle): \(detected.stanzaTypes.joined(separator: ", ")) + ChaCha20-Poly1305) → \(outputPath)")
                 } else {
                     showSuccess("Encrypted to \(outputPath)")
                 }
+                encConfirmedOverwritePath = nil
             } catch AgeError.outputAlreadyExists(let path) {
                 confirmOverwrite(path: path) {
+                    self.encConfirmedOverwritePath = AgeRunner.standardizeAbsolutePath(path)
                     if isPassphrase {
-                        self.encOutputConfirmedBySavePanel = true
-                        self.showError("File exists. Re-enter passphrase and click Encrypt to overwrite.")
+                        self.showError("File exists. Re-enter passphrase and click Encrypt to overwrite '\((path as NSString).lastPathComponent)'.")
                     } else {
                         self.runEncrypt(allowOverwrite: true)
                     }
@@ -1269,15 +1311,28 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         } else {
             decOutputField.stringValue = path + ".decrypted"
         }
-        decOutputConfirmedBySavePanel = false
+        decConfirmedOverwritePath = nil
+        lastInspectedPath = nil
+        lastInspectedReport = nil
+        decCipherBox.isHidden = true
         clearStatus()
 
+        decryptInspectEpoch &+= 1
+        let epoch = decryptInspectEpoch
+        let resolvedSelection = AgeRunner.standardizeAbsolutePath(path) ?? path
+
         Task { @MainActor in
-            if let report = await AgeRunner.inspectEncryptedFile(atPath: path, inspectBinary: binaries.ageInspect) {
-                decCipherBox.update(sectionTitle: "DETECTED FILE CRYPTOGRAPHY (AGE-INSPECT)", report: report)
+            let report = await AgeRunner.inspectEncryptedFile(atPath: resolvedSelection, inspectBinary: binaries.ageInspect)
+            // Discard stale inspection results if the user selected another file in the meantime.
+            guard epoch == self.decryptInspectEpoch else { return }
+
+            if let report {
+                self.lastInspectedPath = resolvedSelection
+                self.lastInspectedReport = report
+                decCipherBox.update(sectionTitle: "DETECTED HEADER METADATA (AGE-INSPECT)", report: report)
                 decCipherBox.isHidden = false
 
-                // Automatically switch credential input to match detected stanza type!
+                // Automatically switch credential input to match detected stanza type.
                 if report.stanzaTypes == ["scrypt"] {
                     decMethodToggle.selectedIndex = 1
                     decIdentitySection.isHidden = true
@@ -1297,12 +1352,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         let suggested = decOutputField.stringValue.isEmpty ? "decrypted" : (decOutputField.stringValue as NSString).lastPathComponent
         if let url = saveFilePanel(title: "Save Decrypted File", defaultName: suggested) {
             decOutputField.stringValue = url.path
-            decOutputConfirmedBySavePanel = true
+            decConfirmedOverwritePath = AgeRunner.standardizeAbsolutePath(url.path)
         }
     }
 
     @objc private func decryptOutputEdited() {
-        decOutputConfirmedBySavePanel = false
+        if AgeRunner.standardizeAbsolutePath(decOutputField.stringValue) != decConfirmedOverwritePath {
+            decConfirmedOverwritePath = nil
+        }
     }
 
     private func chooseIdentityFile() {
@@ -1312,7 +1369,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
     }
 
     private func decryptTapped() {
-        runDecrypt(allowOverwrite: decOutputConfirmedBySavePanel)
+        let approved = isOverwriteApproved(for: decOutputField.stringValue, confirmedPath: decConfirmedOverwritePath)
+        runDecrypt(allowOverwrite: approved)
     }
 
     private func runDecrypt(allowOverwrite: Bool) {
@@ -1327,20 +1385,16 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         let identityPath = decIdentityField.stringValue
         let inputPath = decDropWell.pathField.stringValue
         let outputPath = decOutputField.stringValue
+        let cachedReport = (AgeRunner.standardizeAbsolutePath(inputPath) == lastInspectedPath) ? lastInspectedReport : nil
 
         decPassphraseField.stringValue = ""
         clearDecryptedPreview()
+        let previewEpoch = decryptPreviewEpoch
 
         isBusy = true
         clearStatus()
 
         Task { @MainActor in
-            let inspected = await AgeRunner.inspectEncryptedFile(atPath: inputPath, inspectBinary: binaries.ageInspect)
-            if let inspected {
-                decCipherBox.update(sectionTitle: "DETECTED FILE CRYPTOGRAPHY (AGE-INSPECT)", report: inspected)
-                decCipherBox.isHidden = false
-            }
-
             do {
                 if viewInMemory {
                     let plaintext: String
@@ -1357,9 +1411,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
                             identityPath: identityPath
                         )
                     }
+                    // Do not repopulate preview if the user navigated away or wiped while decrypting.
+                    guard previewEpoch == self.decryptPreviewEpoch, self.activePageIndex == 1 else {
+                        isBusy = false
+                        return
+                    }
                     showDecryptedPreview(plaintext)
-                    let methodNote = inspected.map { " [\($0.badgeTitle): \($0.stanzaTypes.joined(separator: ", "))]" } ?? ""
-                    showSuccess("Unlocked in RAM — nothing written to disk.\(methodNote)")
+                    let methodNote = cachedReport.map { " [\($0.badgeTitle): \($0.stanzaTypes.joined(separator: ", "))]" } ?? ""
+                    showSuccess("Unlocked in memory preview — nothing written to disk.\(methodNote)")
                 } else {
                     if isPassphrase {
                         try await AgeRunner.decryptWithPassphrase(
@@ -1378,13 +1437,14 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
                             allowOverwrite: allowOverwrite
                         )
                     }
-                    showSuccess("Decrypted to \(outputPath)")
+                    decConfirmedOverwritePath = nil
+                    showSuccess("Decrypted (mode 0600) to \(outputPath)")
                 }
             } catch AgeError.outputAlreadyExists(let path) {
                 confirmOverwrite(path: path) {
+                    self.decConfirmedOverwritePath = AgeRunner.standardizeAbsolutePath(path)
                     if isPassphrase {
-                        self.decOutputConfirmedBySavePanel = true
-                        self.showError("File exists. Re-enter passphrase and click Decrypt to File to overwrite.")
+                        self.showError("File exists. Re-enter passphrase and click Decrypt to File to overwrite '\((path as NSString).lastPathComponent)'.")
                     } else {
                         self.runDecrypt(allowOverwrite: true)
                     }
@@ -1401,21 +1461,22 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         decPreviewTextView.string = text
         decPreviewCard.isHidden = false
         decRemainingSeconds = 60
-        decCountdownLabel.stringValue = "⏱ Auto-clears in \(decRemainingSeconds)s"
+        decCountdownLabel.stringValue = "⏱ Preview auto-clears in \(decRemainingSeconds)s"
 
         decClearTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.decRemainingSeconds -= 1
             if self.decRemainingSeconds <= 0 {
                 self.clearDecryptedPreview()
-                self.showSuccess("RAM buffer auto-cleared after 60s.")
+                self.showSuccess("Decrypted preview auto-cleared after 60s.")
             } else {
-                self.decCountdownLabel.stringValue = "⏱ Auto-clears in \(self.decRemainingSeconds)s"
+                self.decCountdownLabel.stringValue = "⏱ Preview auto-clears in \(self.decRemainingSeconds)s"
             }
         }
     }
 
     func clearDecryptedPreview() {
+        decryptPreviewEpoch &+= 1
         decClearTimer?.invalidate()
         decClearTimer = nil
         decRemainingSeconds = 0
@@ -1592,8 +1653,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
 
     private func locateAgeTapped() {
         guard let url = openFilePanel(title: "Locate age Binary") else { return }
-        guard FileManager.default.isExecutableFile(atPath: url.path) else {
-            showError("Selected file is not executable.")
+        guard BinaryPaths.isExecutableRegularFile(atPath: url.path) else {
+            showError("Selected file is not an executable regular file.")
             return
         }
         binaries.age = url.path
@@ -1602,8 +1663,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
 
     private func locateKeygenTapped() {
         guard let url = openFilePanel(title: "Locate age-keygen Binary") else { return }
-        guard FileManager.default.isExecutableFile(atPath: url.path) else {
-            showError("Selected file is not executable.")
+        guard BinaryPaths.isExecutableRegularFile(atPath: url.path) else {
+            showError("Selected file is not an executable regular file.")
             return
         }
         binaries.ageKeygen = url.path
@@ -1621,16 +1682,20 @@ final class MainViewController: NSViewController, NSTextViewDelegate {
         if let agePath = binaries.age {
             locateAgeBtn.isHidden = true
             engineDot.fillColor = NordicTheme.emerald
+            let resolved = URL(fileURLWithPath: agePath).resolvingSymlinksInPath().path
+            engineLabel.toolTip = "Binary: \(agePath)\nResolved: \(resolved)"
             engineLabel.stringValue = "age ready"
             Task { @MainActor in
                 if let ver = try? await AgeRunner.version(agePath: agePath) {
                     engineLabel.stringValue = "age \(ver)"
+                    engineLabel.toolTip = "age \(ver)\nBinary: \(agePath)\nResolved: \(resolved)"
                 }
             }
         } else {
             locateAgeBtn.isHidden = false
             engineDot.fillColor = .systemOrange
             engineLabel.stringValue = "age missing"
+            engineLabel.toolTip = nil
         }
     }
 

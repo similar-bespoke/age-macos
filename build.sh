@@ -89,9 +89,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-# Ad-hoc sign bundle so Apple Silicon execution policy is satisfied cleanly.
-if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
-fi
+# Ad-hoc sign binary and bundle with Hardened Runtime; fail the build if signing or verification fails.
+codesign --force --options runtime --sign - "$APP_DIR/Contents/MacOS/AgeUI"
+codesign --force --options runtime --sign - "$APP_DIR"
+codesign --verify --strict "$APP_DIR"
 
 echo "Built $APP_DIR"
