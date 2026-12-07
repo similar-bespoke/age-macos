@@ -566,6 +566,7 @@ final class NordicPillToggle: NSView {
 
 final class NordicFieldBox: NSView {
     let textField: NSTextField
+    private var isErrorHighlighted = false
 
     init(field: NSTextField, placeholder: String, monospaced: Bool = false) {
         self.textField = field
@@ -601,15 +602,27 @@ final class NordicFieldBox: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func setErrorHighlight(_ isError: Bool) {
+        guard isErrorHighlighted != isError else { return }
+        isErrorHighlighted = isError
+        syncLayer()
+    }
+
     override func updateLayer() {
         syncLayer()
     }
 
     private func syncLayer() {
-        layer?.backgroundColor = NordicTheme.wellBg.cgColor
         layer?.cornerRadius = 8
-        layer?.borderWidth = 1
-        layer?.borderColor = NordicTheme.wellBorder.cgColor
+        if isErrorHighlighted {
+            layer?.backgroundColor = NordicTheme.dangerBg.cgColor
+            layer?.borderWidth = 1.5
+            layer?.borderColor = NordicTheme.dangerText.cgColor
+        } else {
+            layer?.backgroundColor = NordicTheme.wellBg.cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = NordicTheme.wellBorder.cgColor
+        }
     }
 }
 

@@ -1,8 +1,66 @@
 #if canImport(CAgePTY)
 import CAgePTY
 #endif
+import CryptoKit
 import Darwin
 import Foundation
+import Security
+
+/// Holds a per-session random-salted HMAC-SHA-256 of the passphrase used to unlock a file
+/// for RAM editing, without retaining the passphrase itself in memory.
+final class EphemeralPassphraseDigest {
+    private var salt: Data
+    private var digest: Data
+
+    init?(passphrase: String) {
+        var saltBytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, saltBytes.count, &saltBytes) == errSecSuccess else {
+            return nil
+        }
+        let saltData = Data(saltBytes)
+        saltBytes.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+        }
+
+        var msg = Data(passphrase.utf8)
+        defer {
+            msg.withUnsafeMutableBytes { raw in
+                if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+            }
+        }
+        let key = SymmetricKey(data: saltData)
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)
+        self.salt = saltData
+        self.digest = Data(mac)
+    }
+
+    func matches(_ candidate: String) -> Bool {
+        guard !salt.isEmpty, !digest.isEmpty else { return false }
+        var msg = Data(candidate.utf8)
+        defer {
+            msg.withUnsafeMutableBytes { raw in
+                if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+            }
+        }
+        let key = SymmetricKey(data: salt)
+        return HMAC<SHA256>.isValidAuthenticationCode(digest, authenticating: msg, using: key)
+    }
+
+    func wipe() {
+        salt.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+        }
+        digest.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress { memset_s(base, raw.count, 0, raw.count) }
+        }
+        salt = Data()
+        digest = Data()
+    }
+
+    deinit {
+        wipe()
+    }
+}
 
 enum AgeError: LocalizedError {
     case binaryNotFound(String)
@@ -87,6 +145,8 @@ struct EncryptionCipherReport: Sendable {
     let payloadCipherDetail: String
     let encodingDetail: String
     let stanzaTypes: [String]
+    var isArmored: Bool = false
+    var stanzaCount: Int = 1
 }
 
 struct HomebrewUpdateStatus: Sendable {
@@ -672,7 +732,9 @@ enum AgeRunner {
             keyWrappingDetail: stanzaDescriptions.isEmpty ? "Unknown stanza" : stanzaDescriptions.joined(separator: " + "),
             payloadCipherDetail: "STREAM · ChaCha20-Poly1305 + HKDF-SHA-256",
             encodingDetail: armored ? "ASCII Armor (PEM)" : "Binary (.age v1)",
-            stanzaTypes: uniqueStanzas
+            stanzaTypes: uniqueStanzas,
+            isArmored: armored,
+            stanzaCount: stanzas.count
         )
     }
 

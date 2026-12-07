@@ -66,6 +66,8 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private let encPassphraseSection = NSStackView()
     private let encPassphraseField = NSSecureTextField()
     private let encConfirmPassphraseField = NSSecureTextField()
+    private var encConfirmPassBox: NordicFieldBox?
+    private let encPassMismatchLabel = NSTextField(labelWithString: "Passphrases do not match")
     private let encStrengthMeter = NordicStrengthMeter()
     private var encPassphraseIsGeneratedBIP39 = false
     private lazy var encGenerateBIP39Btn = NordicButton(title: "Generate 24-Word BIP-39", symbolName: "die.face.5.fill", style: .secondary) { [weak self] in
@@ -119,9 +121,27 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private lazy var decPrimaryBtn = NordicButton(title: "Unlock in RAM", symbolName: "lock.open.fill", style: .primary) { [weak self] in
         self?.decryptTapped()
     }
+    private struct RAMPreviewSession {
+        let sourceFilePath: String
+        let isArmored: Bool
+        let stanzaCount: Int
+        let unlockedWithPassphrase: Bool
+        let identityKeyPath: String?
+        let passphraseDigest: EphemeralPassphraseDigest?
+    }
+
     private let decPreviewCard = NordicCard(borderColor: NordicTheme.activePreviewBorder, spacing: 8)
     private let decCountdownPill = NordicSurfaceView(fillColor: NordicTheme.amberBg, cornerRadius: 11)
     private let decCountdownLabel = NSTextField(labelWithString: "")
+    private lazy var decEditBtn = NordicButton(title: "Edit", symbolName: "pencil", style: .secondary) { [weak self] in
+        self?.enterRAMPreviewEditMode()
+    }
+    private lazy var decSaveChangesBtn = NordicButton(title: "Save Changes", symbolName: "checkmark", style: .primary) { [weak self] in
+        self?.saveEditedRAMPreviewTapped()
+    }
+    private lazy var decCancelEditBtn = NordicButton(title: "Discard", symbolName: "xmark", style: .secondary) { [weak self] in
+        self?.discardRAMPreviewEdits()
+    }
     private lazy var decClearNowBtn = NordicButton(title: "Clear Preview", symbolName: "trash", style: .dangerSubtle) { [weak self] in
         self?.clearDecryptedPreview()
         self?.showSuccess("Decrypted preview cleared.")
@@ -131,6 +151,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private var decClearTimer: Timer?
     private var decRemainingSeconds = 0
     private var decryptPreviewEpoch: UInt64 = 0
+    private var ramSession: RAMPreviewSession?
+    private var isEditingRAMPreview = false
+    private var originalRAMPreviewText = ""
 
     // MARK: - Keychain State & Controls (Post-Quantum Default)
     private let keyAlgorithmToggle = NordicPillToggle(
@@ -175,10 +198,12 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     override func viewDidLoad() {
         super.viewDidLoad()
         encRecipientsTextView.delegate = self
+        decPreviewTextView.delegate = self
         encOutputField.delegate = self
         decOutputField.delegate = self
         encRecipientsFileField.delegate = self
         encPassphraseField.delegate = self
+        encConfirmPassphraseField.delegate = self
         wireCallbacks()
         refreshPlannedEncryptCipherBox()
         selectPage(0)
@@ -188,6 +213,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     func textDidChange(_ notification: Notification) {
         if (notification.object as? NSTextView) === encRecipientsTextView {
             refreshPlannedEncryptCipherBox()
+        } else if (notification.object as? NSTextView) === decPreviewTextView, isEditingRAMPreview {
+            // Reset inactivity timer while actively editing so the user isn't cut off mid-sentence.
+            decRemainingSeconds = 180
+            decCountdownLabel.stringValue = "⏱ Editing in RAM · Auto-clears in \(decRemainingSeconds)s idle"
         }
     }
 
@@ -206,6 +235,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         } else if field === encPassphraseField {
             encPassphraseIsGeneratedBIP39 = false
             refreshPassphraseStrengthMeter()
+            refreshPassphraseMatchState()
+        } else if field === encConfirmPassphraseField {
+            refreshPassphraseMatchState()
         }
     }
 
@@ -268,7 +300,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3"
         let verPill = NordicSurfaceView(
             fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
             borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
@@ -566,10 +598,15 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         let passBox1 = NordicFieldBox(field: encPassphraseField, placeholder: "Enter passphrase (or generate 24 words)…")
         let passBox2 = NordicFieldBox(field: encConfirmPassphraseField, placeholder: "Confirm passphrase…")
+        encConfirmPassBox = passBox2
         let passRow = NSStackView(views: [passBox1, passBox2])
         passRow.orientation = .horizontal
         passRow.distribution = .fillEqually
         passRow.spacing = 10
+
+        encPassMismatchLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        encPassMismatchLabel.textColor = NordicTheme.dangerText
+        encPassMismatchLabel.isHidden = true
 
         // Ephemeral 24-Word BIP-39 Backup Grid (hidden until generated)
         encMnemonicBox.orientation = .vertical
@@ -617,6 +654,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
         encPassphraseSection.addArrangedSubview(passHdr)
         encPassphraseSection.addArrangedSubview(passRow)
+        encPassphraseSection.addArrangedSubview(encPassMismatchLabel)
         encPassphraseSection.addArrangedSubview(encStrengthMeter)
         encPassphraseSection.addArrangedSubview(encMnemonicBox)
         encPassphraseSection.addArrangedSubview(passHint)
@@ -726,10 +764,13 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             decCountdownLabel.centerYAnchor.constraint(equalTo: decCountdownPill.centerYAnchor)
         ])
 
-        let previewHdr = NSStackView(views: [decCountdownPill, makeFlexSpacer(), decClearNowBtn])
+        decSaveChangesBtn.isHidden = true
+        decCancelEditBtn.isHidden = true
+        let previewHdr = NSStackView(views: [decCountdownPill, makeFlexSpacer(), decEditBtn, decSaveChangesBtn, decCancelEditBtn, decClearNowBtn])
         previewHdr.orientation = .horizontal
         previewHdr.alignment = .centerY
         previewHdr.distribution = .fill
+        previewHdr.spacing = 6
         decPreviewCard.addFullWidth(previewHdr)
 
         configureSecureTextView(decPreviewTextView)
@@ -879,6 +920,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                 self.clearGeneratedMnemonicDisplay(clearFieldsToo: true)
             }
             self.updateEncryptButtonTitle()
+            self.refreshPassphraseMatchState()
             self.refreshPlannedEncryptCipherBox()
         }
 
@@ -1183,6 +1225,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             encPassphraseIsGeneratedBIP39 = true
             encMnemonicRawPhrase = phrase
             refreshPassphraseStrengthMeter()
+            refreshPassphraseMatchState()
 
             encMnemonicTimer?.invalidate()
             encMnemonicTextView.string = BIP39Generator.formatWalletGrid(words)
@@ -1249,7 +1292,20 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             encConfirmPassphraseField.stringValue = ""
             encPassphraseIsGeneratedBIP39 = false
             refreshPassphraseStrengthMeter()
+            refreshPassphraseMatchState()
         }
+    }
+
+    private func refreshPassphraseMatchState() {
+        let pass = encPassphraseField.stringValue
+        let confirm = encConfirmPassphraseField.stringValue
+        let hasMismatch = !confirm.isEmpty && pass != confirm
+        encConfirmPassBox?.setErrorHighlight(hasMismatch)
+        encPassMismatchLabel.isHidden = !hasMismatch
+        if !hasMismatch && bannerLabel.stringValue == "Passphrases do not match." {
+            clearStatus()
+        }
+        updateControlStates()
     }
 
     private func refreshPassphraseStrengthMeter() {
@@ -1328,6 +1384,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         encConfirmPassphraseField.stringValue = ""
         encPassphraseIsGeneratedBIP39 = false
         refreshPassphraseStrengthMeter()
+        refreshPassphraseMatchState()
         clearGeneratedMnemonicDisplay(clearFieldsToo: false)
 
         isBusy = true
@@ -1526,9 +1583,19 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
                         isBusy = false
                         return
                     }
-                    showDecryptedPreview(plaintext)
+                    let resolvedSource = AgeRunner.standardizeAbsolutePath(inputPath) ?? inputPath
+                    let resolvedIdentity = isPassphrase ? nil : (AgeRunner.standardizeAbsolutePath(identityPath) ?? identityPath)
+                    let session = RAMPreviewSession(
+                        sourceFilePath: resolvedSource,
+                        isArmored: cachedReport?.isArmored ?? inputPath.hasSuffix(".asc"),
+                        stanzaCount: cachedReport?.stanzaCount ?? 1,
+                        unlockedWithPassphrase: isPassphrase,
+                        identityKeyPath: resolvedIdentity,
+                        passphraseDigest: isPassphrase ? EphemeralPassphraseDigest(passphrase: pass) : nil
+                    )
+                    showDecryptedPreview(plaintext, session: session)
                     let methodNote = cachedReport.map { " [\($0.badgeTitle): \($0.stanzaTypes.joined(separator: ", "))]" } ?? ""
-                    showSuccess("Unlocked in memory preview — nothing written to disk.\(methodNote)")
+                    showSuccess("Unlocked in RAM preview — nothing written to disk. Click Edit to modify and re-encrypt.\(methodNote)")
                 } else {
                     let finalPath: String
                     if isPassphrase {
@@ -1569,9 +1636,17 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         }
     }
 
-    private func showDecryptedPreview(_ text: String) {
+    private func showDecryptedPreview(_ text: String, session: RAMPreviewSession) {
         decClearTimer?.invalidate()
+        ramSession?.passphraseDigest?.wipe()
+        ramSession = session
+        originalRAMPreviewText = text
+        isEditingRAMPreview = false
+        decPreviewTextView.isEditable = false
         decPreviewTextView.string = text
+        decEditBtn.isHidden = false
+        decSaveChangesBtn.isHidden = true
+        decCancelEditBtn.isHidden = true
         decPreviewCard.isHidden = false
         decRemainingSeconds = 60
         decCountdownLabel.stringValue = "⏱ Preview auto-clears in \(decRemainingSeconds)s"
@@ -1580,8 +1655,13 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             guard let self else { return }
             self.decRemainingSeconds -= 1
             if self.decRemainingSeconds <= 0 {
+                let wasEditing = self.isEditingRAMPreview
                 self.clearDecryptedPreview()
-                self.showSuccess("Decrypted preview auto-cleared after 60s.")
+                self.showSuccess(wasEditing
+                    ? "RAM editor auto-cleared after inactivity (unsaved edits discarded)."
+                    : "Decrypted preview auto-cleared after 60s.")
+            } else if self.isEditingRAMPreview {
+                self.decCountdownLabel.stringValue = "⏱ Editing in RAM · Auto-clears in \(self.decRemainingSeconds)s idle"
             } else {
                 self.decCountdownLabel.stringValue = "⏱ Preview auto-clears in \(self.decRemainingSeconds)s"
             }
@@ -1593,10 +1673,210 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         decClearTimer?.invalidate()
         decClearTimer = nil
         decRemainingSeconds = 0
+        ramSession?.passphraseDigest?.wipe()
+        ramSession = nil
+        originalRAMPreviewText = ""
+        isEditingRAMPreview = false
+        decPreviewTextView.isEditable = false
         decPreviewTextView.string = ""
         decPreviewTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        decEditBtn.isHidden = false
+        decSaveChangesBtn.isHidden = true
+        decCancelEditBtn.isHidden = true
         decCountdownLabel.stringValue = ""
         decPreviewCard.isHidden = true
+    }
+
+    private func enterRAMPreviewEditMode() {
+        guard ramSession != nil, !isBusy else { return }
+        isEditingRAMPreview = true
+        decPreviewTextView.isEditable = true
+        decEditBtn.isHidden = true
+        decSaveChangesBtn.isHidden = false
+        decCancelEditBtn.isHidden = false
+        decRemainingSeconds = 180
+        decCountdownLabel.stringValue = "⏱ Editing in RAM · Auto-clears in \(decRemainingSeconds)s idle"
+        view.window?.makeFirstResponder(decPreviewTextView)
+    }
+
+    private func discardRAMPreviewEdits() {
+        guard !isBusy else { return }
+        decPreviewTextView.string = originalRAMPreviewText
+        isEditingRAMPreview = false
+        decPreviewTextView.isEditable = false
+        decEditBtn.isHidden = false
+        decSaveChangesBtn.isHidden = true
+        decCancelEditBtn.isHidden = true
+        decRemainingSeconds = 60
+        decCountdownLabel.stringValue = "⏱ Preview auto-clears in \(decRemainingSeconds)s"
+    }
+
+    private func saveEditedRAMPreviewTapped() {
+        guard let session = ramSession, !isBusy else { return }
+        let updatedText = decPreviewTextView.string
+
+        if !session.unlockedWithPassphrase {
+            if session.stanzaCount > 1 {
+                let alert = NSAlert()
+                alert.messageText = "Multi-Recipient File Warning"
+                alert.informativeText = "This file was originally encrypted for \(session.stanzaCount) recipients. Re-encrypting with your identity key file will replace the recipient list with only your key.\n\nProceed with re-encrypting '\((session.sourceFilePath as NSString).lastPathComponent)'?"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Re-Encrypt with My Key")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    decRemainingSeconds = 180
+                    return
+                }
+            }
+            performSaveEditedRAM(session: session, updatedText: updatedText, passphrase: nil)
+        } else {
+            promptReenterPassphraseForSave(session: session, updatedText: updatedText)
+        }
+    }
+
+    private func promptReenterPassphraseForSave(session: RAMPreviewSession, updatedText: String) {
+        let filename = (session.sourceFilePath as NSString).lastPathComponent
+        let alert = NSAlert()
+        alert.messageText = "Re-enter Passphrase to Save"
+        alert.informativeText = "SalvAge does not retain your passphrase in memory. Re-enter the passphrase to atomically re-encrypt '\(filename)' in place."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Save & Re-Encrypt")
+        alert.addButton(withTitle: "Cancel")
+
+        let passField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        passField.placeholderString = "Passphrase"
+        alert.accessoryView = passField
+        alert.window.initialFirstResponder = passField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            decRemainingSeconds = 180
+            return
+        }
+
+        let entered = passField.stringValue
+        passField.stringValue = ""
+        guard !entered.isEmpty else {
+            showError("Passphrase cannot be empty.")
+            decRemainingSeconds = 180
+            return
+        }
+
+        if session.passphraseDigest?.matches(entered) == true {
+            performSaveEditedRAM(session: session, updatedText: updatedText, passphrase: entered)
+        } else {
+            let warn = NSAlert()
+            warn.messageText = "Passphrase Does Not Match Original"
+            warn.informativeText = "The passphrase you entered does not match the one used to unlock '\(filename)'.\n\nRe-encrypting with a mistyped passphrase could lock you out of your file."
+            warn.alertStyle = .warning
+            warn.addButton(withTitle: "Re-enter Passphrase")
+            warn.addButton(withTitle: "Use New Passphrase…")
+            warn.addButton(withTitle: "Cancel")
+
+            let choice = warn.runModal()
+            if choice == .alertFirstButtonReturn {
+                promptReenterPassphraseForSave(session: session, updatedText: updatedText)
+            } else if choice == .alertSecondButtonReturn {
+                promptConfirmNewPassphraseForSave(session: session, updatedText: updatedText, candidatePassphrase: entered)
+            } else {
+                decRemainingSeconds = 180
+            }
+        }
+    }
+
+    private func promptConfirmNewPassphraseForSave(
+        session: RAMPreviewSession,
+        updatedText: String,
+        candidatePassphrase: String
+    ) {
+        let filename = (session.sourceFilePath as NSString).lastPathComponent
+        let assessment = PassphraseStrength.evaluate(candidatePassphrase, isGeneratedBIP39: false)
+        var info = "Type your new passphrase a second time to confirm you want to re-encrypt '\(filename)' with a different passphrase."
+        if assessment.tier == .weak {
+            info += "\n\nWarning: \(assessment.detail)"
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Confirm New Passphrase"
+        alert.informativeText = info
+        alert.alertStyle = assessment.tier == .weak ? .warning : .informational
+        alert.addButton(withTitle: "Confirm & Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        confirmField.placeholderString = "Confirm new passphrase"
+        alert.accessoryView = confirmField
+        alert.window.initialFirstResponder = confirmField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            decRemainingSeconds = 180
+            return
+        }
+
+        let confirmed = confirmField.stringValue
+        confirmField.stringValue = ""
+        guard confirmed == candidatePassphrase else {
+            showError("New passphrase confirmation did not match. Changes were not saved.")
+            decRemainingSeconds = 180
+            return
+        }
+
+        performSaveEditedRAM(session: session, updatedText: updatedText, passphrase: candidatePassphrase)
+    }
+
+    private func performSaveEditedRAM(session: RAMPreviewSession, updatedText: String, passphrase: String?) {
+        guard let agePath = binaries.age else {
+            showError(AgeError.binaryNotFound("age").localizedDescription)
+            return
+        }
+
+        isBusy = true
+        clearStatus()
+
+        Task { @MainActor in
+            do {
+                if session.unlockedWithPassphrase {
+                    guard let pass = passphrase else {
+                        throw AgeError.invalidInput("Passphrase is required to re-encrypt this file.")
+                    }
+                    try await AgeRunner.encryptTextWithPassphrase(
+                        agePath: agePath,
+                        plaintext: updatedText,
+                        outputPath: session.sourceFilePath,
+                        passphrase: pass,
+                        armor: session.isArmored,
+                        allowOverwrite: true
+                    )
+                } else {
+                    guard let keyPath = session.identityKeyPath, !keyPath.isEmpty else {
+                        throw AgeError.invalidInput("Identity key file path is unavailable.")
+                    }
+                    try await AgeRunner.encryptTextWithRecipients(
+                        agePath: agePath,
+                        plaintext: updatedText,
+                        outputPath: session.sourceFilePath,
+                        recipients: [],
+                        recipientsFile: keyPath,
+                        armor: session.isArmored,
+                        allowOverwrite: true
+                    )
+                }
+
+                clearDecryptedPreview()
+                let filename = (session.sourceFilePath as NSString).lastPathComponent
+                if let refreshed = await AgeRunner.inspectEncryptedFile(atPath: session.sourceFilePath, inspectBinary: binaries.ageInspect) {
+                    if AgeRunner.standardizeAbsolutePath(decDropWell.pathField.stringValue) == session.sourceFilePath {
+                        lastInspectedPath = session.sourceFilePath
+                        lastInspectedReport = refreshed
+                        decCipherBox.update(sectionTitle: "DETECTED HEADER METADATA (AGE-INSPECT)", report: refreshed)
+                        decCipherBox.isHidden = false
+                    }
+                }
+                showSuccess("Saved & atomically re-encrypted '\(filename)' in place. RAM preview cleared.")
+            } catch {
+                showError(error.localizedDescription)
+            }
+            isBusy = false
+        }
     }
 
     // MARK: - Keychain Operations
@@ -1817,9 +2097,20 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         }
         let hasAge = binaries.age != nil
         let hasKeygen = binaries.ageKeygen != nil
-        encPrimaryBtn.isEnabled = !isBusy && hasAge
+        let encryptPassphraseReady: Bool
+        if encMethodToggle.selectedIndex == 1 {
+            let pass = encPassphraseField.stringValue
+            let confirm = encConfirmPassphraseField.stringValue
+            encryptPassphraseReady = !pass.isEmpty && pass == confirm
+        } else {
+            encryptPassphraseReady = true
+        }
+        encPrimaryBtn.isEnabled = !isBusy && hasAge && encryptPassphraseReady
         encQuickPQKeyBtn.isEnabled = !isBusy && hasKeygen
         decPrimaryBtn.isEnabled = !isBusy && hasAge
+        decEditBtn.isEnabled = !isBusy && hasAge
+        decSaveChangesBtn.isEnabled = !isBusy && hasAge
+        decCancelEditBtn.isEnabled = !isBusy
         generateKeyBtn.isEnabled = !isBusy && hasKeygen
         inspectKeyBtn.isEnabled = !isBusy && hasKeygen
         checkUpdateBtn.isEnabled = !isBusy && binaries.brew != nil
