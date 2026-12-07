@@ -1,6 +1,6 @@
 # Security Policy & Threat Model
 
-`age-macos` (**age vault**) is an independent, minimal native macOS AppKit frontend for [`FiloSottile/age`](https://github.com/FiloSottile/age). It is not affiliated with or endorsed by Filippo Valsorda.
+`SalvAge` (`age-macos`) is an independent, minimal native macOS AppKit frontend for [`FiloSottile/age`](https://github.com/FiloSottile/age). It is not affiliated with or endorsed by Filippo Valsorda.
 
 ## Design Principles
 

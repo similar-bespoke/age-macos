@@ -1,8 +1,12 @@
-# age-macos (`age vault`)
+<p align="left">
+  <img src="Resources/AppIcon.png" alt="SalvAge Quantum Icon" width="72" />
+</p>
+
+# SalvAge (`v1.1`)
 
 A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https://github.com/FiloSottile/age) — designed to eliminate lingering plaintext files on disk and default to **Post-Quantum Hybrid (`ML-KEM-768 + X25519`)** encryption.
 
-> **Note:** `age-macos` is an independent open-source macOS frontend that delegates 100% of cryptography to your locally installed `age`, `age-keygen`, and `age-inspect` binaries.
+> **Note:** `SalvAge` (`age-macos`) is an independent open-source macOS frontend that delegates 100% of cryptography to your locally installed `age`, `age-keygen`, and `age-inspect` binaries.
 
 ---
 
@@ -36,18 +40,18 @@ A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https:
    git clone https://github.com/similar-bespoke/age-macos.git
    cd age-macos
    ./build.sh
-   open AgeUI.app
+   open SalvAge.app
    ```
 
    Optionally copy it to `/Applications`:
    ```bash
-   cp -R AgeUI.app /Applications/
+   cp -R SalvAge.app /Applications/
    ```
 
    To build and verify a **Universal (`arm64` + `x86_64`)** app bundle:
    ```bash
    ./build.sh --universal
-   ./scripts/verify_bundle.sh --require-universal AgeUI.app
+   ./scripts/verify_bundle.sh --require-universal SalvAge.app
    ```
 
 ### Verifying Prebuilt GitHub Releases
@@ -55,7 +59,7 @@ A minimal, zero-dependency native macOS AppKit UI for [`FiloSottile/age`](https:
 Release zips on the **Releases** tab are built in GitHub Actions and include both `SHA256SUMS.txt` and **GitHub Artifact Attestations** (`actions/attest-build-provenance`). Verify build provenance before extracting:
 
 ```bash
-gh attestation verify AgeUI-macos-universal.zip --repo similar-bespoke/age-macos
+gh attestation verify SalvAge-macos-universal.zip --repo similar-bespoke/age-macos
 shasum -a 256 -c SHA256SUMS.txt
 ```
 

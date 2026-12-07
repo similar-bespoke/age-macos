@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 
 SDK_PATH="$(xcrun --show-sdk-path)"
 MIN_MACOS="13.0"
+APP_NAME="SalvAge"
+APP_VERSION="1.1"
+BUILD_NUMBER="1.1.0"
 UNIVERSAL=false
 
 if [[ "${1:-}" == "--universal" ]]; then
@@ -40,47 +43,99 @@ build_slice() {
         -target "$target" \
         -O -parse-as-library \
         -framework AppKit \
-        -o "$out_dir/AgeUI"
+        -o "$out_dir/${APP_NAME}"
 }
 
-APP_DIR="AgeUI.app"
-rm -rf "$APP_DIR"
+build_icns() {
+    local src_png="Resources/AppIcon.png"
+    local dest_icns="$1"
+    if [[ ! -f "$src_png" ]]; then
+        swift scripts/generate_icon.swift "$src_png"
+    fi
+
+    local iconset=".build/direct/AppIcon.iconset"
+    rm -rf "$iconset"
+    mkdir -p "$iconset"
+
+    sips -z 16 16     "$src_png" --out "$iconset/icon_16x16.png"      >/dev/null
+    sips -z 32 32     "$src_png" --out "$iconset/icon_16x16@2x.png"   >/dev/null
+    sips -z 32 32     "$src_png" --out "$iconset/icon_32x32.png"      >/dev/null
+    sips -z 64 64     "$src_png" --out "$iconset/icon_32x32@2x.png"   >/dev/null
+    sips -z 128 128   "$src_png" --out "$iconset/icon_128x128.png"    >/dev/null
+    sips -z 256 256   "$src_png" --out "$iconset/icon_128x128@2x.png" >/dev/null
+    sips -z 256 256   "$src_png" --out "$iconset/icon_256x256.png"    >/dev/null
+    sips -z 512 512   "$src_png" --out "$iconset/icon_256x256@2x.png" >/dev/null
+    sips -z 512 512   "$src_png" --out "$iconset/icon_512x512.png"    >/dev/null
+    cp "$src_png"                      "$iconset/icon_512x512@2x.png"
+
+    # Assemble standard macOS PNG-chunk .icns container (works reliably across all macOS versions & sandboxes).
+    python3 - "$iconset" "$dest_icns" << 'PYEOF'
+import pathlib, struct, sys
+
+iconset = pathlib.Path(sys.argv[1])
+dest = pathlib.Path(sys.argv[2])
+entries = [
+    (b"icp4", "icon_16x16.png"),
+    (b"ic11", "icon_16x16@2x.png"),
+    (b"icp5", "icon_32x32.png"),
+    (b"ic12", "icon_32x32@2x.png"),
+    (b"ic07", "icon_128x128.png"),
+    (b"ic13", "icon_128x128@2x.png"),
+    (b"ic08", "icon_256x256.png"),
+    (b"ic14", "icon_256x256@2x.png"),
+    (b"ic09", "icon_512x512.png"),
+    (b"ic10", "icon_512x512@2x.png"),
+]
+chunks = bytearray()
+for ostype, filename in entries:
+    data = (iconset / filename).read_bytes()
+    chunks += ostype + struct.pack(">I", 8 + len(data)) + data
+dest.write_bytes(b"icns" + struct.pack(">I", 8 + len(chunks)) + chunks)
+PYEOF
+}
+
+APP_DIR="${APP_NAME}.app"
+rm -rf "$APP_DIR" AgeUI.app
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 if [[ "$UNIVERSAL" == true ]]; then
-    echo "Building Universal (arm64 + x86_64) binary..."
+    echo "Building Universal (arm64 + x86_64) ${APP_NAME} v${APP_VERSION}..."
     build_slice "arm64"
     build_slice "x86_64"
     lipo -create \
-        .build/direct/arm64/AgeUI \
-        .build/direct/x86_64/AgeUI \
-        -output "$APP_DIR/Contents/MacOS/AgeUI"
+        ".build/direct/arm64/${APP_NAME}" \
+        ".build/direct/x86_64/${APP_NAME}" \
+        -output "$APP_DIR/Contents/MacOS/${APP_NAME}"
 else
     HOST_ARCH="$(uname -m)"
-    echo "Building native ($HOST_ARCH) binary..."
+    echo "Building native ($HOST_ARCH) ${APP_NAME} v${APP_VERSION}..."
     build_slice "$HOST_ARCH"
-    cp ".build/direct/${HOST_ARCH}/AgeUI" "$APP_DIR/Contents/MacOS/AgeUI"
+    cp ".build/direct/${HOST_ARCH}/${APP_NAME}" "$APP_DIR/Contents/MacOS/${APP_NAME}"
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+build_icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>AgeUI</string>
+    <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.age-macos</string>
+    <string>io.github.age-macos.salvage</string>
     <key>CFBundleName</key>
-    <string>age vault</string>
+    <string>${APP_NAME}</string>
     <key>CFBundleDisplayName</key>
-    <string>age vault</string>
+    <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
@@ -90,8 +145,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 EOF
 
 # Ad-hoc sign binary and bundle with Hardened Runtime; fail the build if signing or verification fails.
-codesign --force --options runtime --sign - "$APP_DIR/Contents/MacOS/AgeUI"
+codesign --force --options runtime --sign - "$APP_DIR/Contents/MacOS/${APP_NAME}"
 codesign --force --options runtime --sign - "$APP_DIR"
 codesign --verify --strict "$APP_DIR"
 
-echo "Built $APP_DIR"
+echo "Built $APP_DIR (v${APP_VERSION})"

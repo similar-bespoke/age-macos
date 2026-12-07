@@ -21,29 +21,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Build Universal (arm64 + x86_64) AgeUI.app
+      - name: Build Universal (arm64 + x86_64) SalvAge.app
         run: ./build.sh --universal
 
       - name: Verify architectures, system-only linkage, and Hardened Runtime signature
-        run: ./scripts/verify_bundle.sh --require-universal AgeUI.app
+        run: ./scripts/verify_bundle.sh --require-universal SalvAge.app
 
       - name: Package zip & generate SHA-256 checksum
         run: |
-          ditto -c -k --sequesterRsrc --keepParent AgeUI.app AgeUI-macos-universal.zip
-          shasum -a 256 AgeUI-macos-universal.zip > SHA256SUMS.txt
+          ditto -c -k --sequesterRsrc --keepParent SalvAge.app SalvAge-macos-universal.zip
+          shasum -a 256 SalvAge-macos-universal.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: AgeUI-macos-universal.zip
+          subject-path: SalvAge-macos-universal.zip
 
       - name: Upload verified release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: AgeUI-macos-universal
+          name: SalvAge-macos-universal
           path: |
-            AgeUI-macos-universal.zip
+            SalvAge-macos-universal.zip
             SHA256SUMS.txt
 
   publish:
@@ -57,13 +57,13 @@ jobs:
       - name: Download verified release artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: AgeUI-macos-universal
+          name: SalvAge-macos-universal
 
       - name: Publish GitHub Release via first-party gh CLI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            AgeUI-macos-universal.zip \
+            SalvAge-macos-universal.zip \
             SHA256SUMS.txt \
             --generate-notes

@@ -7,8 +7,9 @@ if [[ "${1:-}" == "--require-universal" ]]; then
     shift
 fi
 
-APP_DIR="${1:-AgeUI.app}"
-BIN="${APP_DIR}/Contents/MacOS/AgeUI"
+APP_DIR="${1:-SalvAge.app}"
+EXEC_NAME="$(plutil -extract CFBundleExecutable raw "${APP_DIR}/Contents/Info.plist")"
+BIN="${APP_DIR}/Contents/MacOS/${EXEC_NAME}"
 
 if [[ ! -x "$BIN" ]]; then
     echo "ERROR: Executable not found at $BIN"

@@ -227,33 +227,72 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private func buildSidebar() -> NSView {
         let sidebar = NordicSurfaceView(fillColor: NordicTheme.sidebarBg)
 
-        // Brand Lockup
+        // Brand Lockup (Quantum Icon + SalvAge + v1.1 Version Pill)
         let brandIconTile = NordicSurfaceView(fillColor: NordicTheme.cobalt, cornerRadius: 9)
-        let shield = NSImageView()
-        shield.image = NSImage(systemSymbolName: "lock.shield.fill", accessibilityDescription: "age vault")
-        shield.contentTintColor = .white
-        shield.symbolConfiguration = .init(pointSize: 16, weight: .semibold)
-        shield.translatesAutoresizingMaskIntoConstraints = false
-        brandIconTile.addSubview(shield)
-        NSLayoutConstraint.activate([
-            brandIconTile.widthAnchor.constraint(equalToConstant: 32),
-            brandIconTile.heightAnchor.constraint(equalToConstant: 32),
-            shield.centerXAnchor.constraint(equalTo: brandIconTile.centerXAnchor),
-            shield.centerYAnchor.constraint(equalTo: brandIconTile.centerYAnchor)
-        ])
+        brandIconTile.layer?.masksToBounds = true
+        let iconImgView = NSImageView()
+        iconImgView.translatesAutoresizingMaskIntoConstraints = false
+        if let appIcon = NSImage(named: NSImage.applicationIconName), Bundle.main.path(forResource: "AppIcon", ofType: "icns") != nil {
+            iconImgView.image = appIcon
+            iconImgView.imageScaling = .scaleProportionallyUpOrDown
+            brandIconTile.addSubview(iconImgView)
+            NSLayoutConstraint.activate([
+                brandIconTile.widthAnchor.constraint(equalToConstant: 36),
+                brandIconTile.heightAnchor.constraint(equalToConstant: 36),
+                iconImgView.topAnchor.constraint(equalTo: brandIconTile.topAnchor),
+                iconImgView.bottomAnchor.constraint(equalTo: brandIconTile.bottomAnchor),
+                iconImgView.leadingAnchor.constraint(equalTo: brandIconTile.leadingAnchor),
+                iconImgView.trailingAnchor.constraint(equalTo: brandIconTile.trailingAnchor)
+            ])
+        } else {
+            iconImgView.image = NSImage(systemSymbolName: "atom", accessibilityDescription: "SalvAge")
+            iconImgView.contentTintColor = .white
+            iconImgView.symbolConfiguration = .init(pointSize: 17, weight: .semibold)
+            brandIconTile.addSubview(iconImgView)
+            NSLayoutConstraint.activate([
+                brandIconTile.widthAnchor.constraint(equalToConstant: 36),
+                brandIconTile.heightAnchor.constraint(equalToConstant: 36),
+                iconImgView.centerXAnchor.constraint(equalTo: brandIconTile.centerXAnchor),
+                iconImgView.centerYAnchor.constraint(equalTo: brandIconTile.centerYAnchor)
+            ])
+        }
 
-        let brandTitle = NSTextField(labelWithString: "age vault")
-        brandTitle.font = .systemFont(ofSize: 15, weight: .bold)
+        let brandTitle = NSTextField(labelWithString: "SalvAge")
+        brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let brandSub = NSTextField(labelWithString: "Post-Quantum Local Vault")
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1"
+        let verPill = NordicSurfaceView(
+            fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
+            borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
+            cornerRadius: 6
+        )
+        let verLbl = NSTextField(labelWithString: "v\(appVersion)")
+        verLbl.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
+        verLbl.textColor = NSColor(srgbRed: 0.576, green: 0.773, blue: 0.992, alpha: 1.0)
+        verLbl.translatesAutoresizingMaskIntoConstraints = false
+        verPill.addSubview(verLbl)
+        verPill.setContentHuggingPriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            verPill.heightAnchor.constraint(equalToConstant: 18),
+            verLbl.leadingAnchor.constraint(equalTo: verPill.leadingAnchor, constant: 6),
+            verLbl.trailingAnchor.constraint(equalTo: verPill.trailingAnchor, constant: -6),
+            verLbl.centerYAnchor.constraint(equalTo: verPill.centerYAnchor)
+        ])
+
+        let titleAndVersionRow = NSStackView(views: [brandTitle, verPill])
+        titleAndVersionRow.orientation = .horizontal
+        titleAndVersionRow.alignment = .centerY
+        titleAndVersionRow.spacing = 6
+
+        let brandSub = NSTextField(labelWithString: "Post-Quantum age Vault")
         brandSub.font = .systemFont(ofSize: 11, weight: .regular)
         brandSub.textColor = NordicTheme.sidebarTextSubtle
 
-        let brandTextStack = NSStackView(views: [brandTitle, brandSub])
+        let brandTextStack = NSStackView(views: [titleAndVersionRow, brandSub])
         brandTextStack.orientation = .vertical
         brandTextStack.alignment = .leading
-        brandTextStack.spacing = 0
+        brandTextStack.spacing = 2
 
         let brandRow = NSStackView(views: [brandIconTile, brandTextStack])
         brandRow.orientation = .horizontal

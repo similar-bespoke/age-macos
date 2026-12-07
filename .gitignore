@@ -1,6 +1,7 @@
 # Build outputs & app bundles (keep repository 100% auditable source)
 .build/
 AgeUI.app/
+SalvAge.app/
 *.zip
 SHA256SUMS.txt
 

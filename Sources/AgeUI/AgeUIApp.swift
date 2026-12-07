@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMainMenu()
 
         let window = NSWindow(contentViewController: vc)
-        window.title = "age vault"
+        window.title = "SalvAge"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .aqua)
@@ -57,14 +57,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // 1. Application Menu ("age vault")
+        // 1. Application Menu ("SalvAge")
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
-        let appMenu = NSMenu(title: "age vault")
+        let appMenu = NSMenu(title: "SalvAge")
         appMenuItem.submenu = appMenu
 
         appMenu.addItem(
-            withTitle: "About age vault",
+            withTitle: "About SalvAge",
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
 
         appMenu.addItem(
-            withTitle: "Hide age vault",
+            withTitle: "Hide SalvAge",
             action: #selector(NSApplication.hide(_:)),
             keyEquivalent: "h"
         )
@@ -104,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
 
         appMenu.addItem(
-            withTitle: "Quit age vault",
+            withTitle: "Quit SalvAge",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

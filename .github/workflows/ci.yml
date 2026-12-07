@@ -17,11 +17,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Build Universal (arm64 + x86_64) AgeUI.app
+      - name: Build Universal (arm64 + x86_64) SalvAge.app
         run: ./build.sh --universal
 
       - name: Verify architectures, system-only linkage, and Hardened Runtime signature
-        run: ./scripts/verify_bundle.sh --require-universal AgeUI.app
+        run: ./scripts/verify_bundle.sh --require-universal SalvAge.app
 
       - name: Install age and run Post-Quantum CLI smoke test
         run: |
