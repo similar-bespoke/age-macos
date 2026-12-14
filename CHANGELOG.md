@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.3.3] - 2026-12-14
+
+### Added
+- **Physical Dice-Roll BIP-39 Generation (`Dice Roll…`)**: Generate 24-word BIP-39 phrases from 99+ physical six-sided dice rolls (256+ bits) with a live roll and entropy counter, supporting both **OS-mixed mode** (`SHA-256(rolls || SecRandomCopyBytes(32))`) and **pure deterministic dice mode** (`SHA-256(rolls)`, Coldcard-compatible for offline verification).
+- **Display-Only (No-Clipboard) Mode**: Disable clipboard copying for generated 24-word phrases (enabled by default in Dice Roll mode and toggleable in the recovery grid) so phrases are read off-screen onto paper or steel without touching `NSPasteboard`.
+- **Active Network Interface Warning**: Local POSIX `getifaddrs()` check (zero network traffic, zero extra frameworks) warns if Wi-Fi or Ethernet is active when generating a 24-word BIP-39 phrase.
+
+### Security
+- **`mlock`-Pinned Entropy Buffers & Reduced Heap Copies**: Pins raw 256-bit entropy and combined checksum buffers with `mlock()` so macOS does not page them to swap, wipes them with `memset_s()` before `munlock()`, and stores wordlist indices instead of a duplicate raw passphrase `String` in the view controller.
+
+---
+
 ## [1.3.2] - 2026-12-07
 
 ### Added

@@ -4,51 +4,134 @@ import Foundation
 import Security
 
 enum BIP39Generator {
-    /// Generates a 24-word Bitcoin-style BIP-39 mnemonic from 256 bits (32 bytes)
-    /// of OS cryptographic entropy (`SecRandomCopyBytes`) + 8-bit SHA-256 checksum.
-    static func generate24Words() throws -> [String] {
-        var entropy = [UInt8](repeating: 0, count: 32)
+    static let minimumDiceRolls = 99 // 99 * log2(6) = 255.91 bits
+
+    /// Page-locked raw byte buffer (`mlock`) that prevents macOS from paging raw seed entropy
+    /// to disk swap, and zeroes memory with `memset_s` before unlocking and freeing.
+    private final class LockedByteBuffer {
+        let count: Int
+        let pointer: UnsafeMutablePointer<UInt8>
+        private var locked = false
+
+        init(count: Int) {
+            self.count = count
+            self.pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+            self.pointer.initialize(repeating: 0, count: count)
+            if mlock(self.pointer, count) == 0 {
+                self.locked = true
+            }
+        }
+
+        func wipe() {
+            memset_s(pointer, count, 0, count)
+        }
+
+        deinit {
+            wipe()
+            if locked {
+                munlock(pointer, count)
+            }
+            pointer.deallocate()
+        }
+    }
+
+    /// Generates 24 BIP-39 wordlist indices from 256 bits (32 bytes) of OS cryptographic
+    /// entropy (`SecRandomCopyBytes`) inside an `mlock`-pinned buffer.
+    static func generate24WordIndices() throws -> [Int] {
+        let entropy = LockedByteBuffer(count: 32)
+        defer { entropy.wipe() }
+
+        let status = SecRandomCopyBytes(kSecRandomDefault, entropy.count, entropy.pointer)
+        guard status == errSecSuccess else {
+            throw AgeError.executionFailed("OS CSPRNG (SecRandomCopyBytes) failed with status \(status).")
+        }
+
+        return try wordIndices(fromLockedEntropy: entropy)
+    }
+
+    /// Generates 24 BIP-39 wordlist indices from 99+ physical six-sided dice rolls ('1'..'6').
+    /// - When `mixWithOSRandom` is false, computes `SHA-256(utf8(cleanedRolls))` (deterministic,
+    ///   Coldcard-compatible so the 24 words can be verified on any offline tool).
+    /// - When `mixWithOSRandom` is true, computes `SHA-256(utf8(cleanedRolls) || SecRandomCopyBytes(32))`
+    ///   inside an `mlock`-pinned buffer so bias in either source cannot weaken the 256-bit output.
+    static func generate24WordIndicesFromDice(rolls rawInput: String, mixWithOSRandom: Bool) throws -> [Int] {
+        let stats = diceRollStats(for: rawInput)
+        guard stats.invalidCount == 0 else {
+            throw AgeError.invalidInput("Dice rolls may contain only digits 1 through 6 (spaces and line breaks are ignored).")
+        }
+        guard stats.validRolls >= minimumDiceRolls else {
+            throw AgeError.invalidInput("Enter at least \(minimumDiceRolls) six-sided dice rolls for 256-bit entropy (currently \(stats.validRolls)).")
+        }
+
+        let cleaned = rawInput.filter { $0 >= "1" && $0 <= "6" }
+        var hasher = SHA256()
+        var rollBytes = Array(cleaned.utf8)
         defer {
-            entropy.withUnsafeMutableBytes { raw in
+            rollBytes.withUnsafeMutableBytes { raw in
                 if let base = raw.baseAddress {
                     memset_s(base, raw.count, 0, raw.count)
                 }
             }
         }
+        hasher.update(data: rollBytes)
 
-        let status = SecRandomCopyBytes(kSecRandomDefault, entropy.count, &entropy)
-        guard status == errSecSuccess else {
-            throw AgeError.executionFailed("OS CSPRNG (SecRandomCopyBytes) failed with status \(status).")
+        if mixWithOSRandom {
+            let osEntropy = LockedByteBuffer(count: 32)
+            defer { osEntropy.wipe() }
+            let status = SecRandomCopyBytes(kSecRandomDefault, osEntropy.count, osEntropy.pointer)
+            guard status == errSecSuccess else {
+                throw AgeError.executionFailed("OS CSPRNG (SecRandomCopyBytes) failed with status \(status).")
+            }
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: osEntropy.pointer, count: osEntropy.count))
         }
 
-        return try encode256BitEntropy(entropy)
+        let digest = hasher.finalize()
+        let lockedEntropy = LockedByteBuffer(count: 32)
+        defer { lockedEntropy.wipe() }
+        for (idx, byte) in digest.enumerated() where idx < 32 {
+            lockedEntropy.pointer[idx] = byte
+        }
+
+        return try wordIndices(fromLockedEntropy: lockedEntropy)
     }
 
-    /// Deterministic BIP-39 encoder for 32-byte (256-bit) entropy -> 24 words.
-    static func encode256BitEntropy(_ entropy: [UInt8]) throws -> [String] {
+    static func diceRollStats(for rawInput: String) -> (validRolls: Int, invalidCount: Int, estimatedBits: Double) {
+        var valid = 0
+        var invalid = 0
+        for ch in rawInput {
+            if ch >= "1" && ch <= "6" {
+                valid += 1
+            } else if ch.isWhitespace {
+                continue
+            } else {
+                invalid += 1
+            }
+        }
+        let bits = Double(valid) * log2(6.0)
+        return (valid, invalid, bits)
+    }
+
+    private static func wordIndices(fromLockedEntropy entropy: LockedByteBuffer) throws -> [Int] {
         guard entropy.count == 32 else {
             throw AgeError.invalidInput("BIP-39 24-word generation requires 32 bytes (256 bits) of entropy.")
         }
 
-        let digest = SHA256.hash(data: Data(entropy))
+        var hasher = SHA256()
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: entropy.pointer, count: entropy.count))
+        let digest = hasher.finalize()
         var digestIter = digest.makeIterator()
         guard let checksumByte = digestIter.next() else {
             throw AgeError.executionFailed("SHA-256 checksum failed.")
         }
 
         // 32 bytes (256 bits) + 1 byte (8-bit checksum) = 33 bytes (264 bits = 24 * 11 bits)
-        var combined = entropy
-        combined.append(checksumByte)
-        defer {
-            combined.withUnsafeMutableBytes { raw in
-                if let base = raw.baseAddress {
-                    memset_s(base, raw.count, 0, raw.count)
-                }
-            }
-        }
+        let combined = LockedByteBuffer(count: 33)
+        defer { combined.wipe() }
+        memcpy(combined.pointer, entropy.pointer, 32)
+        combined.pointer[32] = checksumByte
 
-        var result: [String] = []
-        result.reserveCapacity(24)
+        var indices: [Int] = []
+        indices.reserveCapacity(24)
 
         for wordIndex in 0..<24 {
             let startBit = wordIndex * 11
@@ -57,13 +140,45 @@ enum BIP39Generator {
                 let bitPos = startBit + bitOffset
                 let byteIdx = bitPos / 8
                 let shift = 7 - (bitPos % 8)
-                let bit = Int((combined[byteIdx] >> shift) & 1)
+                let bit = Int((combined.pointer[byteIdx] >> shift) & 1)
                 indexValue = (indexValue << 1) | bit
             }
-            result.append(englishWordlist[indexValue])
+            indices.append(indexValue)
         }
 
-        return result
+        return indices
+    }
+
+    /// Generates a 24-word Bitcoin-style BIP-39 mnemonic from 256 bits (32 bytes)
+    /// of OS cryptographic entropy (`SecRandomCopyBytes`) + 8-bit SHA-256 checksum.
+    static func generate24Words() throws -> [String] {
+        let indices = try generate24WordIndices()
+        return indices.map { englishWordlist[$0] }
+    }
+
+    /// Deterministic BIP-39 encoder for 32-byte (256-bit) entropy -> 24 words.
+    static func encode256BitEntropy(_ entropy: [UInt8]) throws -> [String] {
+        guard entropy.count == 32 else {
+            throw AgeError.invalidInput("BIP-39 24-word generation requires 32 bytes (256 bits) of entropy.")
+        }
+        let locked = LockedByteBuffer(count: 32)
+        defer { locked.wipe() }
+        for (i, b) in entropy.enumerated() {
+            locked.pointer[i] = b
+        }
+        let indices = try wordIndices(fromLockedEntropy: locked)
+        return indices.map { englishWordlist[$0] }
+    }
+
+    /// Formats 24 BIP-39 wordlist indices into a clean 4-column numbered wallet backup grid.
+    static func formatWalletGrid(indices: [Int]) -> String {
+        let words = indices.map { englishWordlist[$0] }
+        return formatWalletGrid(words)
+    }
+
+    /// Joins 24 wordlist indices into a space-separated passphrase string on demand.
+    static func joinPhrase(indices: [Int]) -> String {
+        indices.map { englishWordlist[$0] }.joined(separator: " ")
     }
 
     /// Formats 24 BIP-39 words into a clean 4-column numbered wallet backup grid.

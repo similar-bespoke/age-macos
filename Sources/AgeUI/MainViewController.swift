@@ -73,13 +73,23 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     private let encPassMismatchLabel = NSTextField(labelWithString: "Passphrases do not match")
     private let encStrengthMeter = NordicStrengthMeter()
     private var encPassphraseIsGeneratedBIP39 = false
-    private lazy var encGenerateBIP39Btn = NordicButton(title: "Generate 24-Word BIP-39", symbolName: "die.face.5.fill", style: .secondary) { [weak self] in
+    private lazy var encGenerateBIP39Btn = NordicButton(title: "Generate 24-Word", symbolName: "sparkles", style: .secondary) { [weak self] in
         self?.generateBIP39PassphraseTapped()
+    }
+    private lazy var encDiceBIP39Btn = NordicButton(title: "Dice Roll…", symbolName: "die.face.6.fill", style: .secondary) { [weak self] in
+        self?.diceRollBIP39Tapped()
     }
     private let encMnemonicBox = NSStackView()
     private let encMnemonicTimerPill = NordicSurfaceView(fillColor: NordicTheme.amberBg, cornerRadius: 10)
     private let encMnemonicTimerLabel = NSTextField(labelWithString: "")
-    private lazy var encCopyMnemonicBtn = NordicButton(title: "Copy to Clipboard", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
+    private let encMnemonicOfflineWarning = NSTextField(wrappingLabelWithString: "")
+    private lazy var encNoClipboardCheck: NSButton = {
+        let btn = NSButton(checkboxWithTitle: "Display only (no clipboard)", target: self, action: #selector(noClipboardToggled))
+        btn.font = .systemFont(ofSize: 11, weight: .medium)
+        btn.state = .off
+        return btn
+    }()
+    private lazy var encCopyMnemonicBtn = NordicButton(title: "Copy", symbolName: "doc.on.doc", style: .secondary) { [weak self] in
         self?.copyActiveMnemonicPhrase()
     }
     private lazy var encHideMnemonicBtn = NordicButton(title: "Hide Phrase", symbolName: "eye.slash", style: .dangerSubtle) { [weak self] in
@@ -87,7 +97,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
     }
     private let encMnemonicScroll = NSTextView.scrollableTextView()
     private var encMnemonicTextView: NSTextView { encMnemonicScroll.documentView as! NSTextView }
-    private var encMnemonicRawPhrase = ""
+    private var encMnemonicIndices: [Int] = []
     private var encMnemonicTimer: Timer?
     private var encMnemonicRemainingSeconds = 0
     private var sensitiveClipboardTimer: Timer?
@@ -319,7 +329,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         brandTitle.font = .systemFont(ofSize: 15.5, weight: .bold)
         brandTitle.textColor = NordicTheme.sidebarTextPrimary
 
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.2"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.3"
         let verPill = NordicSurfaceView(
             fillColor: NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 0.20),
             borderColor: NSColor(srgbRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.35),
@@ -614,13 +624,15 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         encPassphraseSection.spacing = 8
 
         let passHdr = NSStackView(views: [
-            makeSectionLabel("PASSPHRASE (CUSTOM OR 24-WORD BITCOIN BIP-39 MNEMONIC)"),
+            makeSectionLabel("PASSPHRASE (CUSTOM OR 24-WORD BIP-39 MNEMONIC)"),
             makeFlexSpacer(),
-            encGenerateBIP39Btn
+            encGenerateBIP39Btn,
+            encDiceBIP39Btn
         ])
         passHdr.orientation = .horizontal
         passHdr.alignment = .centerY
         passHdr.distribution = .fill
+        passHdr.spacing = 6
 
         let passBox1 = NordicFieldBox(field: encPassphraseField, placeholder: "Enter passphrase (or generate 24 words)…")
         let passBox2 = NordicFieldBox(field: encConfirmPassphraseField, placeholder: "Confirm passphrase…")
@@ -651,24 +663,30 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
             encMnemonicTimerLabel.centerYAnchor.constraint(equalTo: encMnemonicTimerPill.centerYAnchor)
         ])
 
-        let mnemHdr = NSStackView(views: [encMnemonicTimerPill, makeFlexSpacer(), encCopyMnemonicBtn, encHideMnemonicBtn])
+        let mnemHdr = NSStackView(views: [encMnemonicTimerPill, makeFlexSpacer(), encNoClipboardCheck, encCopyMnemonicBtn, encHideMnemonicBtn])
         mnemHdr.orientation = .horizontal
         mnemHdr.alignment = .centerY
         mnemHdr.distribution = .fill
         mnemHdr.spacing = 8
 
+        encMnemonicOfflineWarning.font = .systemFont(ofSize: 11, weight: .semibold)
+        encMnemonicOfflineWarning.textColor = NordicTheme.amberText
+        encMnemonicOfflineWarning.isHidden = true
+
         configureSecureTextView(encMnemonicTextView)
         encMnemonicTextView.isEditable = false
         styleTextScrollView(encMnemonicScroll, height: 112)
 
-        let mnemFoot = NSTextField(labelWithString: "Write down all 24 words in order (01–24). When decrypting, enter the 24 lowercase words separated by single spaces.")
+        let mnemFoot = NSTextField(labelWithString: "Write down all 24 words in order (01 to 24). Entropy buffers are pinned in memory with mlock and wiped with memset_s.")
         mnemFoot.font = .systemFont(ofSize: 10.5, weight: .medium)
         mnemFoot.textColor = NordicTheme.amberText
 
         encMnemonicBox.addArrangedSubview(mnemHdr)
+        encMnemonicBox.addArrangedSubview(encMnemonicOfflineWarning)
         encMnemonicBox.addArrangedSubview(encMnemonicScroll)
         encMnemonicBox.addArrangedSubview(mnemFoot)
         mnemHdr.widthAnchor.constraint(equalTo: encMnemonicBox.widthAnchor).isActive = true
+        encMnemonicOfflineWarning.widthAnchor.constraint(equalTo: encMnemonicBox.widthAnchor).isActive = true
         encMnemonicScroll.widthAnchor.constraint(equalTo: encMnemonicBox.widthAnchor).isActive = true
         encMnemonicBox.isHidden = true
 
@@ -1244,44 +1262,168 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
 
     private func generateBIP39PassphraseTapped() {
         do {
-            let words = try BIP39Generator.generate24Words()
-            let phrase = words.joined(separator: " ")
-            encPassphraseField.stringValue = phrase
-            encConfirmPassphraseField.stringValue = phrase
-            encPassphraseIsGeneratedBIP39 = true
-            encMnemonicRawPhrase = phrase
-            refreshPassphraseStrengthMeter()
-            refreshPassphraseMatchState()
-
-            encMnemonicTimer?.invalidate()
-            encMnemonicTextView.string = BIP39Generator.formatWalletGrid(words)
-            encMnemonicBox.isHidden = false
-            encMnemonicRemainingSeconds = 90
-            encMnemonicTimerLabel.stringValue = "⏱ 256-bit BIP-39 Backup · Auto-hides in \(encMnemonicRemainingSeconds)s"
-
-            encMnemonicTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                self.encMnemonicRemainingSeconds -= 1
-                if self.encMnemonicRemainingSeconds <= 0 {
-                    self.clearGeneratedMnemonicDisplay(clearFieldsToo: false)
-                    self.showSuccess("24-word recovery display hidden (passphrase remains armed for encryption).")
-                } else {
-                    self.encMnemonicTimerLabel.stringValue = "⏱ 256-bit BIP-39 Backup · Auto-hides in \(self.encMnemonicRemainingSeconds)s"
-                }
-            }
-            showSuccess("Generated 24-word BIP-39 passphrase (256-bit entropy). Record all 24 words before encrypting.")
+            let indices = try BIP39Generator.generate24WordIndices()
+            presentGeneratedBIP39(
+                indices: indices,
+                displayOnly: encNoClipboardCheck.state == .on,
+                sourceLabel: "OS CSPRNG (mlock 256-bit)"
+            )
         } catch {
             showError(error.localizedDescription)
         }
     }
 
+    private func diceRollBIP39Tapped() {
+        final class DiceRollDelegate: NSObject, NSTextFieldDelegate {
+            let statusLabel: NSTextField
+            let okButton: NSButton
+            init(statusLabel: NSTextField, okButton: NSButton) {
+                self.statusLabel = statusLabel
+                self.okButton = okButton
+            }
+            func controlTextDidChange(_ obj: Notification) {
+                guard let field = obj.object as? NSTextField else { return }
+                let stats = BIP39Generator.diceRollStats(for: field.stringValue)
+                if stats.invalidCount > 0 {
+                    statusLabel.textColor = NordicTheme.dangerText
+                    statusLabel.stringValue = "Invalid character detected. Use only digits 1 to 6 (spaces ignored)."
+                    okButton.isEnabled = false
+                } else if stats.validRolls < BIP39Generator.minimumDiceRolls {
+                    statusLabel.textColor = NordicTheme.amberText
+                    statusLabel.stringValue = "\(stats.validRolls) / \(BIP39Generator.minimumDiceRolls) rolls (\(Int(stats.estimatedBits)) bits) · Keep rolling"
+                    okButton.isEnabled = false
+                } else {
+                    statusLabel.textColor = NordicTheme.successText
+                    statusLabel.stringValue = "● \(stats.validRolls) rolls (\(Int(stats.estimatedBits)) bits) · Ready for 256-bit BIP-39"
+                    okButton.isEnabled = true
+                }
+            }
+        }
+
+        let activeIfaces = AgeRunner.activeNetworkInterfaces()
+        let alert = NSAlert()
+        alert.messageText = "Generate 24-Word BIP-39 from Physical Dice"
+        alert.informativeText = "Roll a six-sided die at least 99 times and enter the digits (1 to 6). Pure dice mode uses SHA-256(rolls) for deterministic offline verification; mixed mode hashes your rolls together with Apple's OS CSPRNG."
+        alert.alertStyle = .informational
+        let okBtn = alert.addButton(withTitle: "Generate 24 Words")
+        okBtn.isEnabled = false
+        alert.addButton(withTitle: "Cancel")
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 158))
+
+        let netLabel = NSTextField(wrappingLabelWithString: activeIfaces.isEmpty
+            ? "● Offline: no active network interfaces detected."
+            : "▲ Network active (\(activeIfaces.joined(separator: ", "))): disconnect Wi-Fi before generating a high-value seed.")
+        netLabel.frame = NSRect(x: 0, y: 124, width: 420, height: 32)
+        netLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        netLabel.textColor = activeIfaces.isEmpty ? NordicTheme.successText : NordicTheme.amberText
+        container.addSubview(netLabel)
+
+        let rollsField = NSTextField(frame: NSRect(x: 0, y: 74, width: 420, height: 44))
+        rollsField.placeholderString = "Enter 99+ digits 1 to 6 (e.g. 426153 162435…)"
+        rollsField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        rollsField.usesSingleLineMode = false
+        rollsField.lineBreakMode = .byCharWrapping
+        container.addSubview(rollsField)
+
+        let statusLabel = NSTextField(labelWithString: "0 / \(BIP39Generator.minimumDiceRolls) rolls (0 bits) · Roll at least 99 times")
+        statusLabel.frame = NSRect(x: 0, y: 50, width: 420, height: 18)
+        statusLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        statusLabel.textColor = NordicTheme.inkMuted
+        container.addSubview(statusLabel)
+
+        let mixCheck = NSButton(checkboxWithTitle: "Mix with OS CSPRNG (uncheck for pure deterministic dice)", target: nil, action: nil)
+        mixCheck.frame = NSRect(x: 0, y: 24, width: 420, height: 20)
+        mixCheck.font = .systemFont(ofSize: 11.5)
+        mixCheck.state = .on
+        container.addSubview(mixCheck)
+
+        let displayOnlyCheck = NSButton(checkboxWithTitle: "Display only (disable clipboard copy)", target: nil, action: nil)
+        displayOnlyCheck.frame = NSRect(x: 0, y: 2, width: 420, height: 20)
+        displayOnlyCheck.font = .systemFont(ofSize: 11.5)
+        displayOnlyCheck.state = .on
+        container.addSubview(displayOnlyCheck)
+
+        let delegate = DiceRollDelegate(statusLabel: statusLabel, okButton: okBtn)
+        rollsField.delegate = delegate
+        alert.accessoryView = container
+        alert.window.initialFirstResponder = rollsField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            rollsField.stringValue = ""
+            return
+        }
+
+        let rawRolls = rollsField.stringValue
+        rollsField.stringValue = ""
+        let mixOS = (mixCheck.state == .on)
+        let displayOnly = (displayOnlyCheck.state == .on)
+
+        do {
+            let indices = try BIP39Generator.generate24WordIndicesFromDice(rolls: rawRolls, mixWithOSRandom: mixOS)
+            let label = mixOS ? "Dice + OS CSPRNG (256-bit)" : "Pure Dice SHA-256 (deterministic)"
+            presentGeneratedBIP39(indices: indices, displayOnly: displayOnly, sourceLabel: label)
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
+    private func presentGeneratedBIP39(indices: [Int], displayOnly: Bool, sourceLabel: String) {
+        let phrase = BIP39Generator.joinPhrase(indices: indices)
+        encPassphraseField.stringValue = phrase
+        encConfirmPassphraseField.stringValue = phrase
+        encPassphraseIsGeneratedBIP39 = true
+        encMnemonicIndices = indices
+        encNoClipboardCheck.state = displayOnly ? .on : .off
+        encCopyMnemonicBtn.isHidden = displayOnly
+        refreshPassphraseStrengthMeter()
+        refreshPassphraseMatchState()
+
+        let activeIfaces = AgeRunner.activeNetworkInterfaces()
+        if activeIfaces.isEmpty {
+            encMnemonicOfflineWarning.isHidden = true
+            encMnemonicOfflineWarning.stringValue = ""
+        } else {
+            encMnemonicOfflineWarning.stringValue = "▲ Network active (\(activeIfaces.joined(separator: ", "))) · Disconnect Wi-Fi before generating a high-value seed."
+            encMnemonicOfflineWarning.isHidden = false
+        }
+
+        encMnemonicTimer?.invalidate()
+        encMnemonicTextView.string = BIP39Generator.formatWalletGrid(indices: indices)
+        encMnemonicBox.isHidden = false
+        encMnemonicRemainingSeconds = 90
+        encMnemonicTimerLabel.stringValue = "⏱ \(sourceLabel) · Auto-hides in \(encMnemonicRemainingSeconds)s"
+
+        encMnemonicTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.encMnemonicRemainingSeconds -= 1
+            if self.encMnemonicRemainingSeconds <= 0 {
+                self.clearGeneratedMnemonicDisplay(clearFieldsToo: false)
+                self.showSuccess("24-word recovery display hidden (passphrase remains armed for encryption).")
+            } else {
+                self.encMnemonicTimerLabel.stringValue = "⏱ \(sourceLabel) · Auto-hides in \(self.encMnemonicRemainingSeconds)s"
+            }
+        }
+        let clipNote = displayOnly ? " Clipboard disabled (display only)." : ""
+        showSuccess("Generated 24-word BIP-39 phrase via \(sourceLabel).\(clipNote) Record all 24 words before encrypting.")
+    }
+
+    @objc private func noClipboardToggled() {
+        let disabled = (encNoClipboardCheck.state == .on)
+        encCopyMnemonicBtn.isHidden = disabled
+        if disabled {
+            clearClipboardIfUnchanged()
+        }
+    }
+
     private func copyActiveMnemonicPhrase() {
-        guard !encMnemonicRawPhrase.isEmpty else { return }
+        guard encNoClipboardCheck.state != .on, !encMnemonicIndices.isEmpty else { return }
+        let phrase = BIP39Generator.joinPhrase(indices: encMnemonicIndices)
         let pb = NSPasteboard.general
         // Prevent Universal Clipboard syncing to other Apple devices and mark as concealed/transient
         // so compatible clipboard managers skip recording the passphrase (SALV-004).
         pb.prepareForNewContents(with: .currentHostOnly)
-        pb.setString(encMnemonicRawPhrase, forType: .string)
+        pb.setString(phrase, forType: .string)
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
 
@@ -1308,10 +1450,12 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSTextFiel
         encMnemonicTimer?.invalidate()
         encMnemonicTimer = nil
         encMnemonicRemainingSeconds = 0
-        encMnemonicRawPhrase = ""
+        encMnemonicIndices.removeAll(keepingCapacity: false)
         encMnemonicTextView.string = ""
         encMnemonicTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         encMnemonicTimerLabel.stringValue = ""
+        encMnemonicOfflineWarning.stringValue = ""
+        encMnemonicOfflineWarning.isHidden = true
         encMnemonicBox.isHidden = true
         if clearFieldsToo {
             encPassphraseField.stringValue = ""

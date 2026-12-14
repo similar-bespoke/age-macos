@@ -1752,6 +1752,56 @@ enum AgeRunner {
         return cleanErrorMessage(lines.joined(separator: "\n"))
     }
 
+    /// Inspects local network interfaces via POSIX `getifaddrs()` (zero network traffic,
+    /// zero extra framework dependencies) and returns active non-loopback interfaces with
+    /// an assigned non-link-local IPv4 or IPv6 address (e.g., `["en0"]`).
+    static func activeNetworkInterfaces() -> [String] {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else {
+            return []
+        }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var active = Set<String>()
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let ptr = cursor {
+            defer { cursor = ptr.pointee.ifa_next }
+            let flags = Int32(ptr.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addr = ptr.pointee.ifa_addr else {
+                continue
+            }
+
+            let family = Int32(addr.pointee.sa_family)
+            let name = String(cString: ptr.pointee.ifa_name)
+            // Ignore macOS internal peer-to-peer / tunnel interfaces unless they carry a real IP.
+            if name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("anpi") || name.hasPrefix("ap") {
+                continue
+            }
+
+            if family == AF_INET {
+                let sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+                // Ignore 169.254.0.0/16 link-local addresses (no active network).
+                if (ip & 0xFFFF_0000) != 0xA9FE_0000 && ip != 0 {
+                    active.insert(name)
+                }
+            } else if family == AF_INET6 {
+                let sin6 = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                let firstByte = sin6.sin6_addr.__u6_addr.__u6_addr8.0
+                let secondByte = sin6.sin6_addr.__u6_addr.__u6_addr8.1
+                // Ignore fe80::/10 link-local IPv6 addresses.
+                let isLinkLocal = (firstByte == 0xFE) && ((secondByte & 0xC0) == 0x80)
+                if !isLinkLocal {
+                    active.insert(name)
+                }
+            }
+        }
+        return active.sorted()
+    }
+
     private static func cleanErrorMessage(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
