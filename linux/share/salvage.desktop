@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SalvAge
+Comment=Post-quantum age encryption with a zero-disk RAM viewer
+Comment[da]=Post-kvante age-kryptering med hukommelsesvisning uden diskspor
+Exec=salvage %F
+Icon=salvage
+Terminal=false
+Categories=Utility;Security;
+StartupWMClass=salvage

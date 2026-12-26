@@ -1,5 +1,6 @@
 # Build outputs & app bundles (keep repository 100% auditable source)
 .build/
+linux/build/
 AgeUI.app/
 SalvAge.app/
 *.zip

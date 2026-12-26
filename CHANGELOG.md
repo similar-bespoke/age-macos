@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **Native Linux / Omarchy App (`linux/`)**: Full C++17 + Qt 6 Quick + CMake port of SalvAge featuring Post-Quantum Hybrid (`ML-KEM-768 + X25519`) default encryption, Protected PQ Keypair setup, Direct Text compose, Zero-Disk RAM Viewer & In-Place Editor with `EphemeralPassphraseDigest`, `age-inspect --json` auto-detection, offline passphrase strength estimator, `getrandom(2)` + `mlock`-pinned 24-word BIP-39 & physical dice-roll generator, Linux isolated `openpty`/`pipe2(O_CLOEXEC)` helper, atomic `0600` staging via `renameat2(RENAME_NOREPLACE)`, live Omarchy theme/rounding/language support (with RTL mirroring), `xdg-desktop-portal` file pickers, and a 17-test automated suite (`linux/tests/salvage_tests.cpp`).
+- **Hyprland / Omarchy Screen-Capture Protection Docs**: Documented `no_screen_share` window rule for hiding SalvAge from screenshots, recordings, and screen sharing on Wayland/Hyprland.
+
+---
+
 ## [1.3.3] - 2026-12-14
 
 ### Added
